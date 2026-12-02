@@ -69,7 +69,12 @@ MAX_BODY = 32 << 20
 # mean, so a body check that ignored them would be checking the wrong request: they are checked here, and
 # everything not named (x-stainless-*, x-claude-code-session-id, anthropic-dangerous-direct-browser-access,
 # cookies, credentials, ...) is dropped. Names are matched case-insensitively and every repeat is seen.
-FORWARD_HEADERS = frozenset({"content-type", "accept", "user-agent", "x-app"})
+# Not content-type: it says how the body's bytes are to be read (a charset parameter, another media type),
+# and the body that goes upstream is the proxy's own re-encoding (canonical(): ASCII JSON), so the proxy
+# states its type itself (CONTENT_TYPE) whatever the guest sent. A guest "application/json; charset=utf-7"
+# passed through would ask the server to decode +ACI- inside a checked string as a quote.
+FORWARD_HEADERS = frozenset({"accept", "user-agent", "x-app"})
+CONTENT_TYPE = "application/json"
 ANTHROPIC_VERSION = "2023-06-01"
 # anthropic-beta values are a DENYLIST, not an allowlist. The body policy (ALLOW_FIELDS, client tools
 # only, inline sources only) is the real wall: a beta header does nothing on its own -- it only changes
@@ -304,6 +309,7 @@ def upstream_headers(items):
     for b in betas:
         if b.lower().startswith(DENY_BETA_PREFIXES):
             return f"beta {b[:64]!r} not allowed", None
+    out["content-type"] = CONTENT_TYPE
     out["anthropic-version"] = ANTHROPIC_VERSION
     out["anthropic-beta"] = ",".join(dict.fromkeys(betas + [OAUTH_BETA]))
     out["authorization"] = "Bearer " + TOKEN

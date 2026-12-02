@@ -41,6 +41,17 @@ if h:
     check("identity encoding", h["accept-encoding"] == "identity")
     check("betas kept in order, oauth once", h["anthropic-beta"] == CC_BETAS, h["anthropic-beta"])
 
+# content-type is the proxy's own (it describes the re-encoded body), whatever the guest sent or didn't.
+for ct in ("application/json; charset=utf-7", "application/x-www-form-urlencoded", "text/plain; charset=utf-16"):
+    for name in ("Content-Type", "content-type", "CONTENT-TYPE"):
+        why, h = ap.upstream_headers([(name, ct)])
+        check(f"content-type {ct!r} not forwarded", why is None and h["content-type"] == "application/json", h)
+why, h = ap.upstream_headers([("Content-Type", "text/plain"), ("content-type", "application/json; charset=utf-7")])
+check("repeated content-type not forwarded", why is None and h["content-type"] == "application/json", h)
+why, h = ap.upstream_headers([])
+check("content-type set when the guest sent none", why is None and h["content-type"] == "application/json", h)
+check("content-type is not a forwarded header", "content-type" not in ap.FORWARD_HEADERS)
+
 # Case variants and repeats are all seen, merged into one lowercase header, and checked.
 why, h = ap.upstream_headers([("Anthropic-Beta", "effort-2025-11-24"), ("ANTHROPIC-BETA", "claude-code-20250219"),
                               ("anthropic-beta", "effort-2025-11-24")])
