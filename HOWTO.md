@@ -280,8 +280,11 @@ Prints `up to date` or `BEHIND: pinned X, current longterm Y`. When behind:
 
 1. Edit `VERSION`: set `KERNEL_VERSION=<new>`, then run `scripts/fetch-kernel.sh --pin` and copy the
    `KERNEL_SHA256=` line it prints into `VERSION`. It reports whether the signature on kernel.org's
-   `sha256sums.asc` checked out. That only works if gpg has the kernel.org autosigner key
-   (`gpg --locate-keys autosigner@kernel.org`, once). `make fetch` refuses any tarball that doesn't match the pin.
+   `sha256sums.asc` checked out, with the signing key's fingerprint, and warns when it could not check. That
+   only works if gpg has the kernel.org autosigner key (`gpg --locate-keys autosigner@kernel.org`, once).
+   The hash is read from the signed text only (`scripts/signed-sums.py`), and a bad signature, or a list
+   that is anything but one signed message, stops `--pin` and `make fetch`. `make fetch` refuses any tarball
+   that doesn't match the pin.
 2. `rm -f out/scripts/basic/randstruct.seed` so the new kernel gets a fresh RANDSTRUCT layout (the
    seed otherwise survives every rebuild; see NOTES §5). Then `make fetch config build check` and
    reboot-test with `make run`:

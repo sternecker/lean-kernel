@@ -32,20 +32,25 @@ fetch() { curl -fsSL --retry 2 -o "$2.part" "$1" && mv -f -- "$2.part" "$2"; }
 
 # kernel.org's sha256 list. It's clearsigned by the kernel.org checksum autosigner; gpg checks that
 # signature if the key is in your keyring (gpg --locate-keys autosigner@kernel.org fetches it over WKD).
+# scripts/signed-sums.py reads the tarball's line from the signed text only (a grep over the file would also
+# match a line added outside it, under a good signature) and stops on a bad signature. A missing key is
+# reported, not fatal. Sets sum (the sha256) and sig (the signature status); returns 1 if the list can't be
+# downloaded, 2 if it was refused (signed-sums.py has said why).
 kernel_org_sum() {
+  local out
+  sum=""; sig=""
   fetch "$KERNEL_URL/sha256sums.asc" "$sums" || return 1
-  grep " linux-$KERNEL_VERSION.tar.xz\$" "$sums" | awk '{print $1}'
-}
-sig_status() {
-  command -v gpg >/dev/null || { echo "not checked (no gpg)"; return; }
-  if gpg --batch --quiet --verify "$sums" 2>/dev/null; then echo "good signature"
-  else echo "not verified (no key, or a bad signature: gpg --verify $sums)"; fi
+  out="$(python3 -I "$ROOT/scripts/signed-sums.py" "$sums" "linux-$KERNEL_VERSION.tar.xz")" || return 2
+  sig="${out%%$'\n'*}"; sum="${out##*$'\n'}"
+  [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || return 2
 }
 
 if [[ "${1:-}" == "--pin" ]]; then
-  sum="$(kernel_org_sum)" || die "can't download $KERNEL_URL/sha256sums.asc"
-  [[ -n "$sum" ]] || die "linux-$KERNEL_VERSION.tar.xz not in kernel.org sha256sums"
-  echo "kernel.org sha256sums.asc signature: $(sig_status)"
+  rc=0; kernel_org_sum || rc=$?
+  [[ $rc != 1 ]] || die "can't download $KERNEL_URL/sha256sums.asc"
+  [[ $rc == 0 ]] || die "kernel.org's sha256sums.asc was refused (above): no hash to pin"
+  echo "kernel.org sha256sums.asc signature: $sig"
+  [[ "$sig" == "good signature"* ]] || echo "WARN: the signature was not checked, so this hash is only what the download said. Get the key and rerun before pinning."
   echo "put this in VERSION:"
   echo "KERNEL_SHA256=$sum"
   exit 0
@@ -65,13 +70,16 @@ if [[ ! -f "$tar" ]]; then
   mv -f -- "$tar.dl" "$tar"
 fi
 echo "$(basename "$tar"): matches KERNEL_SHA256"
-sum="$(kernel_org_sum)" || sum=""
-if [[ -z "$sum" ]]; then
-  echo "warn: couldn't get kernel.org's sha256sums entry for it; relying on the pin"
+rc=0; kernel_org_sum || rc=$?
+if [[ $rc == 1 ]]; then
+  echo "warn: couldn't download kernel.org's sha256sums; relying on the pin"
+elif [[ $rc != 0 ]]; then
+  # A list that is malformed, lacks the tarball or carries a bad signature is not "no second check": stop.
+  die "kernel.org's sha256sums.asc was refused (above); the tarball matches the pin, but find out why before building"
 elif [[ "$sum" != "$KERNEL_SHA256" ]]; then
   die "kernel.org's sha256sums disagrees with KERNEL_SHA256 for linux-$KERNEL_VERSION.tar.xz"
 else
-  echo "kernel.org sha256sums agrees (signature: $(sig_status))"
+  echo "kernel.org sha256sums agrees (signature: $sig)"
 fi
 
 # Extract into a temporary directory, move it into place, then mark it complete, so an interrupted

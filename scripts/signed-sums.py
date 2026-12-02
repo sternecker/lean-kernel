@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Read one file's sha256 out of a clearsigned checksum list (kernel.org's sha256sums.asc), from the signed
+text only, and check the signature when gpg can.
+
+  python3 -I scripts/signed-sums.py SUMS.asc NAME
+
+Prints two lines: the signature status, then NAME's sha256. Exit 0 when the hash can be used (the status says
+whether the signature was checked), 1 when it can't: the file is not one clearsigned message and nothing
+else, NAME is not listed exactly once in the signed text, or gpg says the signature is bad.
+
+Why not grep: gpg --verify vouches for the text between the armor lines and for nothing else in the file. A
+line added before the message or after the signature is still "in the file", and grep would return it
+under a good signature. So the file must be exactly one signed message (anything outside it is an error),
+the hash is taken from inside it, and when gpg reports a good signature the text gpg verified must be the
+text read here.
+
+A missing key (or no gpg) is not an error: the pin in VERSION is the anchor and this list a second check.
+A BAD signature is one, always: someone changed the list.
+"""
+import re
+import shutil
+import subprocess
+import sys
+
+BEGIN_MSG, BEGIN_SIG, END_SIG = ("-----BEGIN PGP SIGNED MESSAGE-----", "-----BEGIN PGP SIGNATURE-----",
+                                 "-----END PGP SIGNATURE-----")
+
+
+class Refused(Exception):
+    pass
+
+
+def signed_lines(data):
+    """The signed text of a file that is one clearsigned message and nothing else, as a list of lines."""
+    try:
+        lines = data.decode("ascii").splitlines()
+    except UnicodeDecodeError:
+        raise Refused("not ASCII")
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if not lines or lines[0] != BEGIN_MSG:
+        raise Refused(f"does not start with {BEGIN_MSG} (text before the signed message)")
+    i = 1
+    while i < len(lines) and lines[i] != "":       # armor headers (Hash: SHA256), then one empty line
+        if not re.fullmatch(r"[A-Za-z]+: [A-Za-z0-9 ,.-]+", lines[i]):
+            raise Refused("malformed armor header")
+        i += 1
+    body = []
+    for i in range(i + 1, len(lines)):
+        line = lines[i]
+        if line == BEGIN_SIG:
+            break
+        if line.startswith("-"):                    # dash-escaped in a clearsigned message: "- " + the line
+            if not line.startswith("- "):
+                raise Refused("an armor line inside the signed text")
+            line = line[2:]
+        body.append(line)
+    else:
+        raise Refused("no signature block")
+    if lines.count(END_SIG) != 1 or lines[-1] != END_SIG or END_SIG in lines[:i]:
+        raise Refused("text after the signature, or more than one signature block")
+    return body
+
+
+def find(body, name):
+    hits = [m.group(1) for m in (re.fullmatch(r"([0-9a-f]{64}) [ *](.+)", line) for line in body)
+            if m and m.group(2) == name]
+    if len(hits) != 1:
+        raise Refused(f"{name} is listed {len(hits)} times in the signed text, expected once")
+    return hits[0]
+
+
+def gpg_status(path, body):
+    """A description of the signature check. Raises Refused on a bad signature."""
+    gpg = shutil.which("gpg")
+    if not gpg:
+        return "not checked (no gpg)"
+    r = subprocess.run([gpg, "--batch", "--status-fd", "1", "--verify", path], capture_output=True, text=True)
+    st = [line.split()[1:] for line in r.stdout.splitlines() if line.startswith("[GNUPG:] ")]
+    words = {s[0] for s in st if s}
+    if "BADSIG" in words:
+        raise Refused("BAD signature (gpg --verify): the list was changed after it was signed")
+    if r.returncode == 0 and "GOODSIG" in words and "VALIDSIG" in words and not words & {"ERRSIG", "EXPKEYSIG", "REVKEYSIG"}:
+        # The text gpg verified must be the text this script read the hash from.
+        d = subprocess.run([gpg, "--batch", "--decrypt", path], capture_output=True)
+        if d.returncode != 0 or [x.rstrip() for x in d.stdout.decode("ascii", "replace").splitlines()] != [x.rstrip() for x in body]:
+            raise Refused("the text gpg verified is not the text in the file's signed message")
+        fpr = next(s[1] for s in st if s[0] == "VALIDSIG")
+        return f"good signature, key {fpr}"
+    why = "no public key" if "NO_PUBKEY" in words else "expired or revoked key" if words & {"EXPKEYSIG", "REVKEYSIG"} else "gpg could not check it"
+    return f"not verified ({why}; gpg --locate-keys autosigner@kernel.org fetches the key)"
+
+
+def main(argv):
+    if len(argv) != 3:
+        sys.exit(__doc__.split("\n\n")[1])
+    path, name = argv[1], argv[2]
+    try:
+        with open(path, "rb") as f:
+            body = signed_lines(f.read(16 << 20))
+        digest = find(body, name)
+        status = gpg_status(path, body)
+    except (Refused, OSError) as e:
+        sys.exit(f"signed-sums: {path}: {e}")
+    print(status)
+    print(digest)
+
+
+if __name__ == "__main__":
+    main(sys.argv)
