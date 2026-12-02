@@ -15,9 +15,11 @@ Passed:
     (DECCOLM ?3: 132 columns) or make the terminal wait on the guest (?1001: xterm hilite mouse tracking,
     which hangs xterm unless the program answers every click), and any CSI with a numeric parameter of
     six or more digits (REP: CSI 1000000000 b asks for a billion cells; nothing the TUI sends is that big)
+  - ANSI modes (CSI Pm h / l, no prefix) 4 (insert) and 20 (newline) only; both are undone at the end
   - two-character ESC sequences (ESC 7, ESC =, ESC ( B, ...), except ESC % x (character set switch: ESC % @
     takes xterm out of UTF-8 mode, where the trailing byte of many UTF-8 characters, such as 0x9D in U+015D,
-    is an 8-bit C1 control like OSC, which this filter only strips as characters)
+    is an 8-bit C1 control like OSC, which this filter only strips as characters), the locking shifts
+    (ESC n o | } ~) and ESC SP G (8-bit controls)
   - OSC 0/1/2 (window title), with control and bidi characters removed from the title
   - OSC 10/11/12 ;? (foreground/background/cursor colour queries; the reply holds only colour values)
 
@@ -31,6 +33,12 @@ Dropped:
   - CSI 20 t / 21 t (title reports: the reply would echo guest-chosen text into the terminal's input),
     window moves, resizes, raises and iconify, and title push/pop (22/23 t: this filter brackets the
     session with its own push and pop, so the title the guest set is gone when the run ends)
+  - state that outlives the run or reshapes the window, which nothing the TUI draws with needs: every other
+    ANSI mode (2 KAM locks the keyboard, 12 SRM turns local echo on, ...); the locking shifts ESC n / o / | /
+    } / ~ (LS2, LS3 and the right-hand ones: with ESC * 0 they leave the host shell drawing its prompt in the
+    line-drawing set); ESC SP G (S8C1T: the terminal then sends its replies and function keys with 8-bit
+    controls); CSI ... " p (DECSCL, which can select the same); CSI Pn * | and CSI Pn $ | (DECSNLS and
+    DECSCPP: lines per screen and columns per page, a window resize in xterm)
   - other C0 controls, DEL, C1 controls (8-bit CSI/OSC/DCS included) and the bidi/format characters
     that reorder or hide text (U+061C, U+200B-U+200F except U+200D, U+202A-U+202E, U+2066-U+2069, U+FEFF)
 
@@ -75,6 +83,14 @@ MODES_OK = {"1", "6", "7", "25", "47", "66", "1000", "1002", "1003", "1004", "10
 # A CSI with any numeric parameter of this many digits or more is dropped. Legitimate parameters are
 # small (colours <= 255, positions and modes < 10000); a huge one is amplification: REP (CSI Ps b) with
 # Ps = 1000000000 repeats a character a billion times, which has hung or crashed terminals.
+# ANSI modes (CSI Pm h / l, no private prefix) that pass, an allowlist like MODES_OK: 4 IRM (insert; DECSTR
+# resets it) and 20 LNM (RESET turns it off). Not 2 (KAM: locks the keyboard), not 12 (SRM: local echo, which
+# neither DECSTR nor RESET undoes), nor any other.
+ANSI_MODES_OK = {"4", "20"}
+# Two-character ESC sequences that are dropped: c is RIS (full reset: clears the host's screen and scrollback);
+# n o | } ~ are the locking shifts LS2, LS3, LS3R, LS2R, LS1R, which put G2/G3 (or G1) in use until the next
+# shift, so with ESC * 0 everything after, the host shell's prompt included, is drawn in the line-drawing set.
+ESC_DROP = "cno|}~"
 MAX_PARAM_DIGITS = 6
 BIG_PARAM = re.compile(r"\d{%d}" % MAX_PARAM_DIGITS)
 
@@ -85,6 +101,8 @@ RESET = (
     "\x1b[0m"        # attributes
     "\x1b%G"         # UTF-8 mode (in case the guest left it: ESC % @ is dropped, but be sure)
     "\x1b(B"         # G0 = ASCII (undo ESC ( 0 line drawing)
+    "\x0f"           # LS0: G0 in use (the locking shifts are dropped, but be sure)
+    "\x1b F"         # 7-bit controls in what the terminal sends (S7C1T; ESC SP G is dropped, but be sure)
     "\x1b[20l"       # newline mode off (LNM is not in DECSTR)
     "\x1b[>4;0m"     # modifyOtherKeys off (xterm; not in DECSTR)
     "\x1b[?1l\x1b>"  # normal cursor keys, numeric keypad (for terminals without DECSTR)
@@ -141,8 +159,8 @@ class Filter:
                 self.state = STRING
             elif 0x20 <= o <= 0x2F:                 # ESC intermediate ... final, e.g. ESC ( B
                 self.state, self.buf = ESC_INTER, [c]
-            elif 0x30 <= o <= 0x7E:                 # ESC 7, ESC 8, ESC =, ESC >, ESC M, ...; not ESC c (RIS)
-                if c != "c":                        # full reset clears the host's screen and scrollback
+            elif 0x30 <= o <= 0x7E:                 # ESC 7, ESC 8, ESC =, ESC >, ESC M, ...; not ESC_DROP
+                if c not in ESC_DROP:
                     out.append(ESC + c)
                 self.state = GROUND
             else:                                   # control or non-ASCII after ESC: drop the ESC
@@ -153,7 +171,9 @@ class Filter:
             if 0x20 <= o <= 0x2F and len(self.buf) < 4:
                 self.buf.append(c)
             elif 0x30 <= o <= 0x7E:
-                if "%" not in self.buf:   # ESC % @ leaves UTF-8 mode (C1 bytes become controls): dropped
+                # ESC % @ leaves UTF-8 mode (C1 bytes become controls); ESC SP G makes the terminal send 8-bit
+                # controls (S8C1T): both dropped.
+                if "%" not in self.buf and not (self.buf == [" "] and c == "G"):
                     out.append(ESC + "".join(self.buf) + c)
                 self.state = GROUND
             else:
@@ -231,6 +251,12 @@ class Filter:
                     return
             elif params[:1] in ("<", "=", ">"):
                 return
+            elif not set(params.split(";")) <= ANSI_MODES_OK:
+                return
+        if final == "p" and inter == '"':   # DECSCL: conformance level, and with it 8-bit controls
+            return
+        if final == "|" and inter in ("*", "$"):   # DECSNLS / DECSCPP: lines per screen, columns per page (a resize)
+            return
         out.append(ESC + "[" + body + final)
 
     @staticmethod

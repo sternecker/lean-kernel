@@ -41,7 +41,20 @@ CASES = [
     # window ops: title reports, moves, resizes and title push/pop dropped; size reports kept
     (f"{E}[21t{E}[20t{E}[3;0;0t{E}[8;999;999t{E}[18t{E}[22;0t{E}[23;0t{E}[>2t", f"{E}[18t"),
     # private modes: VT52 (?2) and 132 columns (?3) dropped in any position; other modes kept
-    (f"{E}[?2l{E}[?3h{E}[?1;3l{E}[?2;25h{E}[?1h{E}[?25l{E}[?1049h{E}[4h{E}[2h", f"{E}[?1h{E}[?25l{E}[?1049h{E}[4h{E}[2h"),
+    (f"{E}[?2l{E}[?3h{E}[?1;3l{E}[?2;25h{E}[?1h{E}[?25l{E}[?1049h", f"{E}[?1h{E}[?25l{E}[?1049h"),
+    # ANSI modes: insert (4) and newline (20) pass; keyboard lock (2), local echo (12) and anything else don't,
+    # alone or next to an allowed one, set or reset
+    (f"{E}[4h{E}[4l{E}[20h{E}[20l{E}[4;20h", f"{E}[4h{E}[4l{E}[20h{E}[20l{E}[4;20h"),
+    (f"a{E}[2hb{E}[12lc{E}[12hd{E}[4;2he{E}[hf{E}[02hg{E}[3lh", "abcdefgh"),
+    # locking shifts dropped (with ESC * 0 they leave the shell in the line-drawing set); the designation
+    # itself and the single shifts (one character only) pass
+    (f"a{E}nb{E}oc{E}|d{E}}}e{E}~f", "abcdef"),
+    (f"{E}*0{E}N{E}O", f"{E}*0{E}N{E}O"),
+    # 8-bit controls: S8C1T and DECSCL dropped, S7C1T and soft reset (CSI ! p) kept
+    (f"a{E} Gb{E}[62;2\"pc{E}[61\"pd", "abcd"),
+    (f"{E} F{E}[!p", f"{E} F{E}[!p"),
+    # DECSNLS / DECSCPP (lines per screen, columns per page) dropped; DECSTBM-like finals with no intermediate pass
+    (f"a{E}[50*|b{E}[132$|c", "abc"),
     (f"{E}[5i{E}[?4i", ""),
     # an OSC cut short by another ESC is dropped, and the new sequence is parsed
     (f"{E}]2;x{E}]52;c;Zm9v\x07ok", "ok"),
