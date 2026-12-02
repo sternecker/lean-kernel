@@ -30,8 +30,8 @@ they finish, so concurrent requests count against each other and a budget is ove
 that crossed it; a stream cut off before its final count is charged the max_tokens it asked for, unless the API
 ended it with an error event (overloaded_error and the like), which is charged what it had streamed. Request bodies
 in memory are capped too (--max-inflight-bytes). After startup the proxy confines itself with Landlock (reads:
-interpreter, libraries, /etc; no writes; no abstract unix sockets) and, with pinned upstream addresses, may
-create no AF_UNIX socket.
+interpreter, libraries, /etc; no writes; no abstract unix sockets; TCP connects to port 443 only, plus 53 when
+it resolves the name itself; no TCP bind) and, with pinned upstream addresses, may create no AF_UNIX socket.
   --max-requests N       requests forwarded (default 500)
   --max-input-tokens N   input tokens, cache reads and writes included (default 50,000,000)
   --max-output-tokens N  output tokens (default 1,000,000)
@@ -901,13 +901,16 @@ RESOLVER_FILES = ("/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/
                   "/etc/services", "/etc/localtime")
 
 
-def install_landlock(remove_in=(), required=True):
+def install_landlock(remove_in=(), required=True, connect_ports=None):
     """Confine this process with Landlock: it may read the interpreter, the libraries and /etc (certificates,
     resolver, NSS) and nothing else on disk, write nowhere, delete files only in the directories named in
     remove_in (its own socket), and (Landlock ABI 6+) neither connect to abstract unix sockets of other
     processes nor signal them. Without it a compromised proxy reads every world-readable file on the host and
-    reaches host abstract sockets, which have no permission check. Returns the ABI used; raises OSError if
-    it can't be applied and required is set, else returns 0."""
+    reaches host abstract sockets, which have no permission check. connect_ports (Landlock ABI 4+): the only
+    TCP ports it may connect to, and it may bind none; None leaves TCP alone. The jail's nftables rule already
+    limits the proxy's uid to the API's addresses, but the unjailed proxy has no such rule, and without this a
+    compromised one reaches every TCP service on the host's loopback and network. Returns the ABI used;
+    raises OSError if it can't be applied and required is set, else returns 0."""
     import ctypes
     import ssl
     import struct
@@ -929,8 +932,9 @@ def install_landlock(remove_in=(), required=True):
         # Filesystem rights by ABI: 0-12 always, REFER (2), TRUNCATE (3), IOCTL_DEV (5).
         fs = 0x1FFF | (1 << 13 if abi >= 2 else 0) | (1 << 14 if abi >= 3 else 0) | (1 << 15 if abi >= 5 else 0)
         scoped = 0x3 if abi >= 6 else 0               # abstract unix sockets, signals
+        net = 0x3 if abi >= 4 and connect_ports is not None else 0   # BIND_TCP | CONNECT_TCP
         size = 24 if abi >= 6 else 16 if abi >= 4 else 8
-        attr = ctypes.create_string_buffer(struct.pack("<QQQ", fs, 0, scoped)[:size])
+        attr = ctypes.create_string_buffer(struct.pack("<QQQ", fs, net, scoped)[:size])
         rs = sc(NR_CREATE, ctypes.addressof(attr), size, 0)
     except OSError as e:
         if required:
@@ -968,6 +972,8 @@ def install_landlock(remove_in=(), required=True):
                 sc(NR_ADD, rs, 1, ctypes.create_string_buffer(struct.pack("<Qi", access, fd)), 0)   # PATH_BENEATH
             finally:
                 os.close(fd)
+        for port in (connect_ports or ()) if net else ():
+            sc(NR_ADD, rs, 2, ctypes.create_string_buffer(struct.pack("<QQ", 0x2, port)), 0)   # NET_PORT, CONNECT_TCP
         if libc.prctl(38, ctypes.c_ulong(1), ctypes.c_ulong(0), ctypes.c_ulong(0), ctypes.c_ulong(0)) != 0:
             raise OSError(ctypes.get_errno(), "prctl(PR_SET_NO_NEW_PRIVS)")
         sc(NR_RESTRICT, rs, 0)
@@ -1050,11 +1056,15 @@ def main():
 
     if a.landlock != "off":
         try:
-            abi = install_landlock(remove_in=(os.path.dirname(os.path.abspath(a.listen)),), required=a.landlock == "require")
+            # TCP: the API on 443. Unpinned, glibc's resolver also retries a truncated answer over TCP 53.
+            ports = (443,) if ADDRS else (443, 53)
+            abi = install_landlock(remove_in=(os.path.dirname(os.path.abspath(a.listen)),), required=a.landlock == "require",
+                                   connect_ports=ports)
         except OSError as e:
             unbind()
             sys.exit(f"api-proxy: {e}; not running without Landlock (--landlock require)")
         log(f"landlock: ABI {abi} (reads: interpreter, libraries, /etc; no writes; "
+            f"{'TCP connect to ' + '/'.join(map(str, ports)) + ' only, no TCP bind' if abi >= 4 else 'TCP not limited before ABI 4'}; "
             f"{'abstract sockets and signals scoped' if abi >= 6 else 'no scoping before ABI 6'})" if abi
             else "landlock: not available on this kernel, running without it", always=True)
     # With the upstream addresses pinned (the jail) nothing resolves a name, so no AF_UNIX socket is needed

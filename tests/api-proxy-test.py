@@ -257,6 +257,52 @@ elif not secret.startswith(tuple({sys.prefix, sys.base_prefix, "/usr", "/etc"}))
     check("landlock: no writes", "write=denied" in res, res)
     check("landlock: resolver file behind a symlink readable", "resolv=read" in res, res)
     check("landlock: abstract sockets scoped (ABI 6+)", "abstract=denied" in res or int(res.split("abi=")[1].split()[0]) < 6, res)
+
+# Landlock TCP (ABI 4+): with connect_ports the proxy connects to those ports only and binds none; without
+# it (None) TCP is left alone. A loopback listener stands in for "some other service on the host".
+def landlock_tcp(ports_for):
+    lst = socket.socket(socket.AF_INET)
+    lst.bind(("127.0.0.1", 0))
+    lst.listen(4)
+    port = lst.getsockname()[1]
+    r, w = os.pipe()
+    child = os.fork()
+    if child == 0:
+        out = []
+        try:
+            out.append(f"abi={ap.install_landlock(remove_in=(), required=False, connect_ports=ports_for(port))}")
+            c = socket.socket(socket.AF_INET)
+            try:
+                c.connect(("127.0.0.1", port))
+                out.append("connect=ok")
+            except OSError as e:
+                out.append(f"connect={e.errno}")
+            b = socket.socket(socket.AF_INET)
+            try:
+                b.bind(("127.0.0.1", 0))
+                out.append("bind=ok")
+            except OSError as e:
+                out.append(f"bind={e.errno}")
+        except BaseException as e:
+            out.append(f"error={e!r}")
+        os.write(w, " ".join(out).encode())
+        os._exit(0)
+    os.waitpid(child, 0)
+    lst.close()
+    return os.read(r, 4096).decode()
+
+
+res = landlock_tcp(lambda port: (443,))
+if not res or "abi=0" in res or int(res.split("abi=")[1].split()[0]) < 4:
+    print("skip: Landlock TCP rules need ABI 4")
+else:
+    import errno
+    check("landlock: TCP connect to an unlisted port denied", f"connect={errno.EACCES}" in res, res)
+    check("landlock: TCP bind denied", f"bind={errno.EACCES}" in res, res)
+    res = landlock_tcp(lambda port: (443, port))
+    check("landlock: TCP connect to a listed port allowed", "connect=ok" in res and f"bind={errno.EACCES}" in res, res)
+    res = landlock_tcp(lambda port: None)
+    check("landlock: connect_ports=None leaves TCP alone", "connect=ok" in res and "bind=ok" in res, res)
 import io
 buf, keep = io.StringIO(), ap.LOG
 ap.LOG = buf
