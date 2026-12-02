@@ -12,6 +12,7 @@
 #   AGENT_SELFTEST=1 (make agent-test)  boot the agent image, check its hardening, no Claude Code, no tokens
 #   AGENT_STRACE=1                     trace agent + bridge syscalls (image built with STRACE=1 make agent-rootfs)
 #   AGENT_EXEC=1                       allow exec on /tmp and /home/agent (default noexec)
+#   AGENT_LOG_MAX_MB=64                most guest output kept in agent.log (headless); more than that fails the run
 #   KEEP_SCRATCH=1                     start from out/scratch-agent.ext4 and save the home back to it
 #                                      (one KEEP_SCRATCH run at a time; without it, the home is discarded)
 #   JAIL=1|0|auto                      1 (default): require the jailer (sudo scripts/jail-setup.sh once).
@@ -143,11 +144,22 @@ truncate -s %4096 "$task_img"
 # so nothing the guest prints can send escape sequences to the host's terminal emulator, and the
 # bidi/format controls (U+061C, U+200B-U+200F, U+202A-U+202E, U+2066-U+2069, U+FEFF) that reorder or
 # hide text on screen.
+# Read and written a block at a time (the pattern is one character wide, so a block boundary can't split a
+# match, and the incremental decoder holds a character cut by one): the guest decides how much there is.
 sanitize() {
-  python3 -I -c 'import re, sys
-sys.stdout.write(re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]", "", sys.stdin.buffer.read().decode("utf-8", "replace")))'
+  python3 -I -c 'import codecs, re, sys
+bad = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+dec = codecs.getincrementaldecoder("utf-8")("replace")
+while True:
+    block = sys.stdin.buffer.read(1 << 16)
+    sys.stdout.write(bad.sub("", dec.decode(block, final=not block)))
+    if not block:
+        break'
 }
 log="$RUN/agent.log"
+log_max_mb="${AGENT_LOG_MAX_MB:-64}"
+[[ "$log_max_mb" =~ ^[1-9][0-9]{0,4}$ ]] || die "AGENT_LOG_MAX_MB must be a number of MiB from 1 to 99999"
+log_max=$(( log_max_mb << 20 ))
 plog="$RUN/agent-proxy.log"
 # Jailed: Firecracker's own stderr (jailer errors, VMM errors), kept off the terminal and shown stripped.
 fclog="$RUN/firecracker.log"
@@ -232,7 +244,11 @@ fi
 if [[ "$mode" == headless || "$mode" == selftest ]]; then
   if [[ "$mode" == selftest ]]; then note "agent VM self-test ($where): hardening checks, no tokens spent; run $run_id"
   else note "headless agent VM ($where); run $run_id; task: $TASK"; fi
-  timeout "${TIMEOUT:-600}" "${launch[@]}" </dev/null 2>&1 | tr -d '\r' > "$log" || true
+  # The guest decides how much it prints, and all of it lands on the host's disk: keep at most log_max bytes
+  # and read the rest to nowhere, so the VM runs on to its end (or TIMEOUT) instead of dying on a closed pipe.
+  # A run that hit the cap has lost its AGENT-EXIT line and fails below, saying why.
+  timeout "${TIMEOUT:-600}" "${launch[@]}" </dev/null 2>&1 | tr -d '\r' | { head -c "$log_max"; cat > /dev/null; } > "$log" || true
+  log_full=0; [[ "$(stat -c %s "$log")" -ge "$log_max" ]] && log_full=1
   sed -n '/^AGENT-START$/,/^AGENT-EXIT=/p' "$log" | sed '1d; s/^| //' | sanitize
   for f in agent socat; do  # AGENT_STRACE=1: syscall summaries, traced from outside the jail
     grep -q "^STRACE-BEGIN $f\$" "$log" || continue
@@ -248,6 +264,7 @@ if [[ "$mode" == headless || "$mode" == selftest ]]; then
   grep -m1 '^MANAGED-HOOKS=' "$log" | sed 's/^/managed settings: /; s/MANAGED-HOOKS=//' | sanitize || true   # absent in selftest mode
   # Agent output lines start with "| "; skip them so an agent that merely mentions a panic is not one.
   grep -v '^| ' "$log" | grep -q 'Kernel panic' && die "guest panicked; see $log"
+  [[ $log_full == 0 ]] || die "guest output reached AGENT_LOG_MAX_MB=$((log_max >> 20)) MiB and was cut there, so the run's result is unknown; see $log"
   if [[ "$mode" == selftest ]]; then
     [[ "$(agent_exit)" == AGENT-EXIT=0 ]] || die "agent self-test failed (SELFTEST FAIL lines above); see $log"
     echo "agent-test: ok ($(grep -c '^SELFTEST PASS' "$log") checks)"

@@ -432,6 +432,9 @@ fi
 # through a pipe from a relay reading this wrapper's stdin as OWNER (the owner's terminal, raw, or
 # /dev/null when headless), and its stderr is a file in the run directory, written as OWNER. The shell
 # closes its copy of the pipe once Firecracker holds it, so the relay's exit is EOF for the serial console.
+# Firecracker's stderr ends up on OWNER's disk, and a guest can make the VMM log: keep the first FC_LOG_MAX
+# bytes and read the rest to nowhere (the VMM must never block or die on a full or closed stderr).
+FC_LOG_MAX=$(( 16 * 1024 * 1024 ))
 started=1
 exec {fc_in}< <(as_owner cat)
 relay=$!
@@ -439,7 +442,7 @@ relay=$!
   --chroot-base-dir "$BASE" --new-pid-ns --netns "/run/netns/$ns" "${cg[@]}" --resource-limit no-file=1024 \
   --resource-limit "fsize=$FSIZE_MAX" \
   -- --no-api --config-file vm.json --seccomp-filter seccomp-filter.bpf --level Error <&"$fc_in" \
-  2> >(as_owner sh -c 'cat >> "$1"' sh "$RUNDIR/firecracker.log") &
+  2> >(as_owner sh -c 'head -c "$2" >> "$1"; cat > /dev/null' sh "$RUNDIR/firecracker.log" "$FC_LOG_MAX") &
 fc=$!
 exec {fc_in}<&-
 rc=0; wait "$fc" || rc=$?

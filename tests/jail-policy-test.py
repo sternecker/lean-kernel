@@ -59,6 +59,11 @@ check("wrapper: existing egress table validated", re.search(r'nft -n list chain 
 # The scratch copy-back reads a regular file, bounded, as Firecracker's uid.
 check("wrapper: scratch copy-back bounded", 'as_fc head -c "${FSIZE_MAX:-0}" -- "$jail/scratch.ext4"' in jail
       and 'as_fc test -f "$jail/scratch.ext4" -a ! -L "$jail/scratch.ext4"' in jail and 'as_fc cat' not in jail)
+# What the guest can make the host store is capped: the headless console log and Firecracker's stderr.
+check("run-agent: headless log capped", re.search(r"tr -d '\\r' \| \{ head -c \"\$log_max\"; cat > /dev/null; \} > \"\$log\"", run) is not None
+      and "log_full == 0 ]] || die" in run)
+check("run-agent: sanitize does not read its whole input at once", "stdin.buffer.read()" not in run)
+check("wrapper: firecracker.log capped", re.search(r'head -c "\$2" >> "\$1"; cat > /dev/null\' sh "\$RUNDIR/firecracker\.log" "\$FC_LOG_MAX"', jail) is not None)
 # Every host-side python3 runs isolated (-I): without it PYTHONPATH is honoured, and "python3 -" also puts the
 # current directory on sys.path, so a json.py wherever the script was started from would run as the owner.
 scripts_dir = os.path.join(root, "scripts")
