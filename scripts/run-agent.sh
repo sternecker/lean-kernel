@@ -172,7 +172,7 @@ if [[ -t 0 ]]; then read -r rows cols < <(stty size) || true; fi
 cfg="$RUN/vm-agent.json"
 sed -e "s|@KERNEL@|$OUT/bzImage|" -e "s|@ROOTFS@|$OUT/rootfs-agent.ext4|" -e "s|@VSOCK@|$vsock|" \
     "$ROOT/vm/vm.json.in" > "$cfg"
-python3 - "$cfg" "$scratch" "$task_img" "$mode" "$rows" "$cols" "${TERM:-xterm-256color}" "${AGENT_EXEC:-0}" "${AGENT_STRACE:-0}" <<'EOF'
+python3 -I - "$cfg" "$scratch" "$task_img" "$mode" "$rows" "$cols" "${TERM:-xterm-256color}" "${AGENT_EXEC:-0}" "${AGENT_STRACE:-0}" <<'EOF'
 import json, sys
 p, scratch, task_img, mode, rows, cols, term, agent_exec, agent_strace = sys.argv[1:]
 c = json.load(open(p))
@@ -206,7 +206,7 @@ budget=(max-requests="${AGENT_MAX_REQUESTS:-500}" max-input-tokens="${AGENT_MAX_
         max-output-tokens="${AGENT_MAX_OUTPUT_TOKENS:-1000000}" rpm="${AGENT_RPM:-60}" models="${AGENT_MODELS:-}")
 if [[ $jailed == 1 ]]; then
   # Same VM, with paths as Firecracker sees them inside the chroot lean-agent-jail builds.
-  python3 - "$cfg" "$RUN/vm-jail.json" <<'EOF'
+  python3 -I - "$cfg" "$RUN/vm-jail.json" <<'EOF'
 import json, sys
 c = json.load(open(sys.argv[1]))
 c["boot-source"]["kernel_image_path"] = "bzImage"

@@ -49,5 +49,16 @@ check("setup: extracts the checked copy", 'tar xzf "$tgz" -C "$tmp"' in setup an
 # No network installer piped into a shell.
 check("sbom: no curl | sh", not re.search(r"curl[^\n]*\|\s*(ba)?sh", sbom.replace("Do not pipe", "")))
 
+# Every host-side python3 runs isolated (-I): without it PYTHONPATH is honoured, and "python3 -" also puts the
+# current directory on sys.path, so a json.py wherever the script was started from would run as the owner.
+scripts_dir = os.path.join(root, "scripts")
+for name in sorted(os.listdir(scripts_dir)):
+    if not (name.endswith(".sh") or name == "lean-agent-jail"):
+        continue
+    for n, line in enumerate(open(os.path.join(scripts_dir, name)), 1):
+        # An invocation: python3 followed by an option, "-" (a script on stdin) or a script path.
+        if not line.lstrip().startswith("#") and re.search(r"\bpython3\s+(?!-I\s)(-|\S*\.py\b)", line):
+            check(f"scripts/{name}:{n}: python3 without -I", False)
+
 print("FAIL" if fails else "ok", f"({fails} failures)")
 sys.exit(1 if fails else 0)

@@ -6,7 +6,7 @@
 source "$(dirname "$0")/_env.sh"
 
 if [[ "${1:-}" == "--check" ]]; then
-  cur="$(curl -fsS https://www.kernel.org/releases.json | python3 -c '
+  cur="$(curl -fsS https://www.kernel.org/releases.json | python3 -I -c '
 import json,sys
 series=sys.argv[1]
 for r in json.load(sys.stdin)["releases"]:
