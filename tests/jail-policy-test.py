@@ -49,13 +49,16 @@ check("setup: extracts the checked copy", 'tar xzf "$tgz" -C "$tmp"' in setup an
 # No network installer piped into a shell.
 check("sbom: no curl | sh", not re.search(r"curl[^\n]*\|\s*(ba)?sh", sbom.replace("Do not pipe", "")))
 
-# An nftables table that already exists is checked for the egress rules before it is relied on.
-check("wrapper: existing egress table validated", re.search(r'nft -n list chain inet "\$NFT_TABLE" output.*?reject.*?\|\| die', jail, re.S) is not None)
 # The wrapper's settings come from the root-owned conf only: each one is unset before the conf is sourced.
 m = re.search(r'\nunset ([^\n]*\\\n[^\n]*)\n.*?\nsource "\$CONF"', jail, re.S)
 unset = set(m.group(1).replace("\\\n", " ").split()) if m else set()
 used = set(re.findall(r'\$\{?((?:PROXY_|FC_UID_)[A-Z_]+|MEM_MAX|PIDS_MAX|CPU_MAX|CGROUPS|OWNER|REPO|OUT|TOKEN_FILE)\b', jail))
 check(f"wrapper: conf variables unset before the conf is read (missing: {sorted(used - unset)})", m is not None and used <= unset)
+# An nftables table that already exists is checked for the egress rules before it is relied on.
+check("wrapper: existing egress table validated", re.search(r'nft -n list chain inet "\$NFT_TABLE" output.*?reject.*?\|\| die', jail, re.S) is not None)
+# The scratch copy-back reads a regular file, bounded, as Firecracker's uid.
+check("wrapper: scratch copy-back bounded", 'as_fc head -c "${FSIZE_MAX:-0}" -- "$jail/scratch.ext4"' in jail
+      and 'as_fc test -f "$jail/scratch.ext4" -a ! -L "$jail/scratch.ext4"' in jail and 'as_fc cat' not in jail)
 # Every host-side python3 runs isolated (-I): without it PYTHONPATH is honoured, and "python3 -" also puts the
 # current directory on sys.path, so a json.py wherever the script was started from would run as the owner.
 scripts_dir = os.path.join(root, "scripts")

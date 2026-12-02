@@ -53,14 +53,14 @@ die() { echo "lean-agent-jail: $*" >&2; exit 1; }
 (( ( 8#$(stat -c '%a' "$CONF") & 8#022 ) == 0 )) || die "$CONF is group/world-writable"
 # Every setting comes from $CONF, never from the caller's environment: sudo's env_reset normally strips it,
 # but that is a sudoers default this script should not depend on (a SETENV tag, env_keep, !env_reset), and the
-for v in OWNER REPO OUT TOKEN_FILE; do [[ -n "${!v:-}" ]] || die "$CONF does not set $v; rerun scripts/jail-setup.sh"; done
-[[ "${CGROUPS:-1}" != 1 || ( -n "${MEM_MAX:-}" && -n "${PIDS_MAX:-}" && -n "${CPU_MAX:-}" ) ]] \
-  || die "$CONF does not set MEM_MAX, PIDS_MAX and CPU_MAX; rerun scripts/jail-setup.sh"
 # optional ones below ($CONF does not have to set them) would otherwise be the caller's to choose.
 unset OWNER REPO OUT TOKEN_FILE MEM_MAX PIDS_MAX CPU_MAX CGROUPS FC_UID_BASE FC_UID_COUNT \
       PROXY_MEM_MAX PROXY_PIDS_MAX PROXY_CPU_MAX
 # shellcheck disable=SC1090
 source "$CONF"   # OWNER REPO OUT TOKEN_FILE MEM_MAX PIDS_MAX CPU_MAX CGROUPS
+for v in OWNER REPO OUT TOKEN_FILE; do [[ -n "${!v:-}" ]] || die "$CONF does not set $v; rerun scripts/jail-setup.sh"; done
+[[ "${CGROUPS:-1}" != 1 || ( -n "${MEM_MAX:-}" && -n "${PIDS_MAX:-}" && -n "${CPU_MAX:-}" ) ]] \
+  || die "$CONF does not set MEM_MAX, PIDS_MAX and CPU_MAX; rerun scripts/jail-setup.sh"
 [[ "${SUDO_USER:-}" == "$OWNER" ]] || die "only $OWNER may run this"
 owner_gid="$(id -g "$OWNER")"
 as_owner() { setpriv --reuid="$OWNER" --regid="$owner_gid" --init-groups --no-new-privs -- "$@"; }
@@ -151,6 +151,14 @@ table inet $NFT_TABLE {
   set api4 { type ipv4_addr; flags timeout; }
   set api6 { type ipv6_addr; flags timeout; }
   chain output {
+    type filter hook output priority filter; policy accept;
+    meta skuid $proxy_uid ip daddr @api4 tcp dport 443 accept
+    meta skuid $proxy_uid ip6 daddr @api6 tcp dport 443 accept
+    meta skuid $proxy_uid counter reject
+  }
+}
+EOF
+  fi
   # A table that already exists is only trusted if it still carries those rules for today's lean-proxy uid:
   # one left by an older version of this script, edited by hand, or written for a uid that has since changed
   # would otherwise be taken for the egress wall while enforcing something else, or nothing.
@@ -161,14 +169,6 @@ table inet $NFT_TABLE {
     && grep -qE "skuid $proxy_uid ip6 daddr @api6 tcp dport 443 accept" <<<"$chain" \
     && grep -qE "skuid $proxy_uid( counter( packets [0-9]+ bytes [0-9]+)?)? reject" <<<"$chain" \
     || die "nftables table inet $NFT_TABLE does not hold the expected rules for uid $proxy_uid; remove it (nft delete table inet $NFT_TABLE) and rerun"
-    type filter hook output priority filter; policy accept;
-    meta skuid $proxy_uid ip daddr @api4 tcp dport 443 accept
-    meta skuid $proxy_uid ip6 daddr @api6 tcp dport 443 accept
-    meta skuid $proxy_uid counter reject
-  }
-}
-EOF
-  fi
   mapfile -t addrs < <(getent ahostsv4 "$UPSTREAM" | awk '{print $1}' | sort -u)
   [[ ${#addrs[@]} -gt 0 ]] || die "can't resolve $UPSTREAM"
   upstream_args=()
@@ -327,8 +327,11 @@ cleanup() {
   # has run, everything under $jail is its uid's: read it as that uid, never as root, or a swapped-in
   # symlink would make root copy out a file Firecracker's uid can't read.
   # Only after a VM ran: an early failure must not overwrite the run's copy with nothing.
-  if [[ $started == 1 ]]; then
-    as_fc cat -- "$jail/scratch.ext4" 2>/dev/null \
+  # A regular file and at most the size Firecracker could write (RLIMIT_FSIZE): a FIFO there would hold this
+  # trap forever, and a symlink to the chroot's /dev/urandom would fill OWNER's disk. Firecracker's seccomp
+  # filter has no rename, symlink or mknod, so this is the backstop for a VMM that got past it.
+  if [[ $started == 1 ]] && as_fc test -f "$jail/scratch.ext4" -a ! -L "$jail/scratch.ext4" 2>/dev/null; then
+    as_fc head -c "${FSIZE_MAX:-0}" -- "$jail/scratch.ext4" 2>/dev/null \
       | as_owner sh -c 'dd of="$1.new" bs=64K iflag=fullblock conv=sparse status=none && mv -f -- "$1.new" "$1"' sh "$RUNDIR/scratch.ext4" || true
   fi
   ip netns del "$ns" 2>/dev/null || true
