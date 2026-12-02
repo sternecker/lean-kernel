@@ -64,6 +64,10 @@ check("run-agent: headless log capped", re.search(r"tr -d '\\r' \| \{ head -c \"
       and "log_full == 0 ]] || die" in run)
 check("run-agent: sanitize does not read its whole input at once", "stdin.buffer.read()" not in run)
 check("wrapper: firecracker.log capped", re.search(r'head -c "\$2" >> "\$1"; cat > /dev/null\' sh "\$RUNDIR/firecracker\.log" "\$FC_LOG_MAX"', jail) is not None)
+# The proxy's block-type mode reaches the jailed proxy as one of two fixed words, and run-agent refuses a wrapper
+# that would not understand it.
+check("wrapper: block-types takes log or enforce only", re.search(r'block-types=\*\)\s+v="\$\{arg#\*=\}"; \[\[ "\$v" == log \|\| "\$v" == enforce \]\] \|\| die', jail) is not None)
+check("run-agent: block-types passed and the wrapper checked for it", 'block-types="$block_types"' in run and "block-types=\\*)' \"$WRAPPER\"" in run)
 # Every host-side python3 runs isolated (-I): without it PYTHONPATH is honoured, and "python3 -" also puts the
 # current directory on sys.path, so a json.py wherever the script was started from would run as the owner.
 scripts_dir = os.path.join(root, "scripts")

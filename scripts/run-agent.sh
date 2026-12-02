@@ -9,6 +9,8 @@
 #   AGENT_MAX_REQUESTS=500 AGENT_MAX_INPUT_TOKENS=50000000 AGENT_MAX_OUTPUT_TOKENS=1000000 AGENT_RPM=60
 #                                      per-session proxy budget (0 = unlimited); AGENT_MODELS='claude-sonnet-*,...'
 #                                      limits models. Usage and totals: out/agent-proxy.log
+#   AGENT_BLOCK_TYPES=log|enforce      a content block type the proxy does not list (api-proxy.py, ALLOW_BLOCKS):
+#                                      log (default) forwards it and reports it after the run, enforce refuses it
 #   AGENT_SELFTEST=1 (make agent-test)  boot the agent image, check its hardening, no Claude Code, no tokens
 #   AGENT_STRACE=1                     trace agent + bridge syscalls (image built with STRACE=1 make agent-rootfs)
 #   AGENT_EXEC=1                       allow exec on /tmp and /home/agent (default noexec)
@@ -49,6 +51,10 @@ esac
   || die "the installed $WRAPPER predates the tightened seccomp filter; rerun: sudo scripts/jail-setup.sh"
 [[ $jailed == 0 ]] || { grep -q -e '--new-pid-ns' "$WRAPPER" && grep -q -e '--landlock require' "$WRAPPER"; } \
   || die "the installed $WRAPPER predates the PID namespace and the proxy's Landlock; rerun: sudo scripts/jail-setup.sh"
+[[ $jailed == 0 ]] || grep -q -e 'block-types=\*)' "$WRAPPER" \
+  || die "the installed $WRAPPER predates the proxy's block-types option; rerun: sudo scripts/jail-setup.sh"
+block_types="${AGENT_BLOCK_TYPES:-log}"
+[[ "$block_types" == log || "$block_types" == enforce ]] || die "AGENT_BLOCK_TYPES must be log or enforce"
 [[ $jailed == 1 || -x "$FC" ]] || die "firecracker missing; run make deps"
 # Every Firecracker here runs under the tightened release filter (scripts/seccomp-filter.sh); the jail
 # uses the root-owned copy jail-setup built, the unjailed path the one in out/.
@@ -172,6 +178,14 @@ show_canary() {
   echo "*** CANARY: $n request(s) carried the guest's placeholder credential in the body: the agent read its"
   echo "*** own credential into the conversation. Suspect a prompt injection; see $plog"
 }
+# Content block types the proxy saw that its list does not have (api-proxy.py, ALLOW_BLOCKS): the proxy's
+# end-of-session line, anchored on the timestamp like the canary's. The type names are the guest's text.
+show_blocks() {
+  local l; l="$(grep -E '^[0-9]{2}:[0-9]{2}:[0-9]{2} NOTE  content block types not in ALLOW_BLOCKS ' "$plog" 2>/dev/null | tail -n 1 | cut -c10-)" || true
+  [[ -n "$l" ]] || return 0
+  echo "*** $l" | sanitize
+  echo "*** Read what each does before adding it to ALLOW_BLOCKS; AGENT_BLOCK_TYPES=enforce refuses unlisted ones (HOWTO, proxy)."
+}
 # The guest's exit status: the last AGENT-EXIT line init printed (agent lines are prefixed "| ").
 agent_exit() { grep '^AGENT-EXIT=' "$log" | tail -n 1; }
 
@@ -215,7 +229,8 @@ json.dump(c, open(p, "w"), indent=2)
 EOF
 
 budget=(max-requests="${AGENT_MAX_REQUESTS:-500}" max-input-tokens="${AGENT_MAX_INPUT_TOKENS:-50000000}"
-        max-output-tokens="${AGENT_MAX_OUTPUT_TOKENS:-1000000}" rpm="${AGENT_RPM:-60}" models="${AGENT_MODELS:-}")
+        max-output-tokens="${AGENT_MAX_OUTPUT_TOKENS:-1000000}" rpm="${AGENT_RPM:-60}" models="${AGENT_MODELS:-}"
+        block-types="$block_types")
 if [[ $jailed == 1 ]]; then
   # Same VM, with paths as Firecracker sees them inside the chroot lean-agent-jail builds.
   python3 -I - "$cfg" "$RUN/vm-jail.json" <<'EOF'
@@ -260,6 +275,7 @@ if [[ "$mode" == headless || "$mode" == selftest ]]; then
   echo "--- proxy log ---"; tail -n 20 "$plog" 2>/dev/null | sanitize
   show_fclog
   show_canary
+  show_blocks
   # Printed by init after the agent exits: whether Claude Code loaded the image's managed settings.
   grep -m1 '^MANAGED-HOOKS=' "$log" | sed 's/^/managed settings: /; s/MANAGED-HOOKS=//' | sanitize || true   # absent in selftest mode
   # Agent output lines start with "| "; skip them so an agent that merely mentions a panic is not one.
@@ -289,4 +305,5 @@ else
   [[ -n "$cleanup_tty" ]] && stty "$cleanup_tty"   # cooked again for the tail below; finish() restores and flushes too
   show_fclog
   show_canary
+  show_blocks
 fi

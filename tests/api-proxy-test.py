@@ -534,6 +534,46 @@ rc = subprocess.run([sys.executable, "-I", "-c", snippet, os.path.join(here, "..
 check("seccomp: socketpair refused", rc == 0, rc)
 check("main denies socketpair", "extra_deny=(53,)" in open(os.path.join(here, "..", "scripts", "api-proxy.py")).read())
 
+# Content block types: unlisted_blocks names every block type outside ALLOW_BLOCKS, wherever a block list is.
+blk = lambda *content, role="user": {"role": role, "content": list(content)}
+T = lambda t, **kw: {"type": t, **kw}
+for req, want, what in [
+    (dict(messages=[blk(T("text", text="x"), T("image", source={"type": "base64"}), T("thinking"), T("redacted_thinking"),
+                        T("tool_use", id="t", name="n", input={}), T("tool_result", content=[T("text"), T("tool_reference")]),
+                        T("document", source={"type": "content", "content": [T("text"), T("image")]}),
+                        T("search_result", content=[T("text")]), T("compaction", content="x", tool_changes=[T("tool_removal")]),
+                        T("tool_addition"))], system=[T("text", text="s")]), [], "every listed type, nested ones included"),
+    (dict(messages=[{"role": "user", "content": "plain string"}], system="plain"), [], "string content has no blocks"),
+    (dict(messages=[blk(T("some_future_block", url="http://x/"))]), ["'some_future_block'"], "unknown type in a message"),
+    (dict(messages=[], system=[T("text"), T("new_system_block")]), ["'new_system_block'"], "unknown type in system"),
+    (dict(messages=[blk(T("tool_result", content=[T("fetched_page")]))]), ["'fetched_page'"], "unknown type inside a tool_result"),
+    (dict(messages=[blk(T("document", source={"type": "content", "content": [T("remote_image")]}))]), ["'remote_image'"],
+     "unknown type inside a document's content source"),
+    (dict(messages=[blk(T("compaction", tool_changes=[T("tool_swap")]))]), ["'tool_swap'"], "unknown type in tool_changes"),
+    (dict(messages=[blk({"text": "no type"})]), ["None"], "a block with no type"),
+    (dict(messages=[blk(T(7)), blk(T("Text")), blk(T("text "))]), ["'Text'", "'text '", "7"], "non-string and near-miss types"),
+    (dict(messages=[blk(T("tool_use", input={"content": [T("anything")]}))]), [], "tool_use input is the agent's own JSON"),
+    (dict(messages=[blk(T("b"), T("a"), T("a"))]), ["'a'", "'b'"], "sorted, each once"),
+    (dict(messages=[blk(T("x" * 5000))]), None, "a long type is cut"),
+    (dict(messages="nope", system={"type": "odd"}), [], "malformed messages and system are not this check's business"),
+]:
+    got = ap.unlisted_blocks(req)
+    check(f"blocks: {what}", got == want if want is not None else (len(got) == 1 and len(got[0]) < 80), got)
+check("blocks: default mode is log", ap.BLOCK_TYPES == "log")
+# Through the handler: log mode forwards and logs a NOTE; enforce refuses with a 403 and forwards nothing.
+ap.UpstreamConnection = FakeUp
+odd_body = body(messages=[blk(T("text", text="hi"), T("some_future_block", url="http://x/"))])
+keep_log, keep_limit, ap.LOG, ap.LOG_LIMIT = ap.LOG, ap.LOG_LIMIT, io.StringIO(), ap.LogLimit()
+n_sent = len(sent)
+check("blocks: log mode forwards an unlisted type", status("/v1/messages", b=odd_body) == 502 and len(sent) == n_sent + 1)
+check("blocks: log mode writes a NOTE naming it", " NOTE  POST /v1/messages (content block type 'some_future_block' not on the list; forwarded)" in ap.LOG.getvalue(), ap.LOG.getvalue())
+ap.BLOCK_TYPES = "enforce"
+check("blocks: enforce refuses an unlisted type", status("/v1/messages", b=odd_body) == 403 and len(sent) == n_sent + 1)
+check("blocks: enforce writes a DENY naming it", " DENY  POST /v1/messages (content block type 'some_future_block' not allowed)" in ap.LOG.getvalue(), ap.LOG.getvalue())
+check("blocks: enforce still forwards listed types", status("/v1/messages", b=body(messages=[blk(T("text", text="hi"))])) == 502 and len(sent) == n_sent + 2)
+check("blocks: seen types kept for the summary", ap.UNLISTED.seen == {"'some_future_block'"}, ap.UNLISTED.seen)
+ap.BLOCK_TYPES, ap.LOG, ap.LOG_LIMIT = "log", keep_log, keep_limit
+
 c = charged("error")
 check("handler: stream ended by an API error is charged what it streamed", 0 < c < 100, c)
 check("handler: stream cut off without an error is charged max_tokens", charged("cut") == 32000)

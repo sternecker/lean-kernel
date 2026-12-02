@@ -6,6 +6,7 @@
 #
 #   sudo lean-agent-jail --check                 verify the installation, start nothing
 #   sudo lean-agent-jail run=ID [max-requests=N] [max-input-tokens=N] [max-output-tokens=N] [rpm=N] [models=LIST]
+#                        [block-types=log|enforce]
 #
 # Inputs come from OUT (from /etc/lean-agent.conf), prepared by run-agent.sh as OWNER: bzImage and
 # rootfs-agent.ext4 from OUT, and from the run's own directory OUT/runs/ID (so runs can overlap):
@@ -274,6 +275,9 @@ for arg in "$@"; do
     models=*)
       v="${arg#*=}"; [[ "$v" =~ ^[A-Za-z0-9.*,_-]*$ ]] || die "bad model list in $arg"
       proxy_args+=(--models "$v") ;;
+    block-types=*)
+      v="${arg#*=}"; [[ "$v" == log || "$v" == enforce ]] || die "bad value in $arg"
+      proxy_args+=(--block-types "$v") ;;
     *) die "unknown argument: $arg" ;;
   esac
 done
