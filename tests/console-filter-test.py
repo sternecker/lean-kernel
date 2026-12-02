@@ -18,6 +18,9 @@ CASES = [
     # B2: DECRQCRA (screen read-back), erase saved lines, and RIS are dropped; ordinary erase still passes
     (f"a{E}[1;1;1;1;1;1*yb", "ab"),
     (f"a{E}[3Jb{E}[?3Jc{E}[2Jd{E}[Je", f"ab{E}[?3J".replace(f"{E}[?3J","")+"c"+f"{E}[2Jd{E}[Je"),
+    # erase saved lines is matched as a number: leading zeros, a later parameter and a sub-parameter are 3 too
+    (f"a{E}[03Jb{E}[003Jc{E}[?03Jd{E}[0;3Je{E}[3:0Jf{E}[2;03Jg", "abcdefg"),
+    (f"{E}[0J{E}[1J{E}[02J{E}[?2J{E}[30J{E}[13J", f"{E}[0J{E}[1J{E}[02J{E}[?2J{E}[30J{E}[13J"),
     (f"a{E}cb", "ab"),
     ("a\x00b\x0ec\x7fd\x9be\x1af", "abcdef"),
     (f"{E}[1;38;2;10;20;30mX{E}[0m", f"{E}[1;38;2;10;20;30mX{E}[0m"),

@@ -216,7 +216,9 @@ class Filter:
             return
         if final == "y" and "*" in inter:   # DECRQCRA: the reply is a checksum of screen cells, which reads back what was on screen
             return
-        if final == "J" and params.lstrip("?").split(";")[0] == "3":   # erase saved lines: wipes the host's scrollback
+        # Erase saved lines (wipes the host's scrollback). Compared as a number, in any position and with a
+        # sub-parameter: terminals read 03 and 003 as 3, and some act on every parameter, not only the first.
+        if final == "J" and any(p.isdigit() and int(p) == 3 for p in re.split("[;:]", params.lstrip("?"))):
             return
         if final == "t" and not inter:
             if params[:1] in ("<", "=", ">", "?"):
