@@ -51,6 +51,14 @@ die() { echo "lean-agent-jail: $*" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || die "run through sudo"
 [[ -f $CONF && "$(stat -c '%u' "$CONF")" == 0 && ! -L $CONF ]] || die "$CONF missing or not root-owned; run scripts/jail-setup.sh"
 (( ( 8#$(stat -c '%a' "$CONF") & 8#022 ) == 0 )) || die "$CONF is group/world-writable"
+# Every setting comes from $CONF, never from the caller's environment: sudo's env_reset normally strips it,
+# but that is a sudoers default this script should not depend on (a SETENV tag, env_keep, !env_reset), and the
+for v in OWNER REPO OUT TOKEN_FILE; do [[ -n "${!v:-}" ]] || die "$CONF does not set $v; rerun scripts/jail-setup.sh"; done
+[[ "${CGROUPS:-1}" != 1 || ( -n "${MEM_MAX:-}" && -n "${PIDS_MAX:-}" && -n "${CPU_MAX:-}" ) ]] \
+  || die "$CONF does not set MEM_MAX, PIDS_MAX and CPU_MAX; rerun scripts/jail-setup.sh"
+# optional ones below ($CONF does not have to set them) would otherwise be the caller's to choose.
+unset OWNER REPO OUT TOKEN_FILE MEM_MAX PIDS_MAX CPU_MAX CGROUPS FC_UID_BASE FC_UID_COUNT \
+      PROXY_MEM_MAX PROXY_PIDS_MAX PROXY_CPU_MAX
 # shellcheck disable=SC1090
 source "$CONF"   # OWNER REPO OUT TOKEN_FILE MEM_MAX PIDS_MAX CPU_MAX CGROUPS
 [[ "${SUDO_USER:-}" == "$OWNER" ]] || die "only $OWNER may run this"
