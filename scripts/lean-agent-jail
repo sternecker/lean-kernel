@@ -151,6 +151,16 @@ table inet $NFT_TABLE {
   set api4 { type ipv4_addr; flags timeout; }
   set api6 { type ipv6_addr; flags timeout; }
   chain output {
+  # A table that already exists is only trusted if it still carries those rules for today's lean-proxy uid:
+  # one left by an older version of this script, edited by hand, or written for a uid that has since changed
+  # would otherwise be taken for the egress wall while enforcing something else, or nothing.
+  local chain
+  chain="$(nft -n list chain inet "$NFT_TABLE" output 2>/dev/null)" || die "nftables table inet $NFT_TABLE has no output chain; remove it (nft delete table inet $NFT_TABLE) and rerun"
+  grep -qE 'hook output' <<<"$chain" \
+    && grep -qE "skuid $proxy_uid ip daddr @api4 tcp dport 443 accept" <<<"$chain" \
+    && grep -qE "skuid $proxy_uid ip6 daddr @api6 tcp dport 443 accept" <<<"$chain" \
+    && grep -qE "skuid $proxy_uid( counter( packets [0-9]+ bytes [0-9]+)?)? reject" <<<"$chain" \
+    || die "nftables table inet $NFT_TABLE does not hold the expected rules for uid $proxy_uid; remove it (nft delete table inet $NFT_TABLE) and rerun"
     type filter hook output priority filter; policy accept;
     meta skuid $proxy_uid ip daddr @api4 tcp dport 443 accept
     meta skuid $proxy_uid ip6 daddr @api6 tcp dport 443 accept
