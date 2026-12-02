@@ -41,6 +41,17 @@ if h:
     check("identity encoding", h["accept-encoding"] == "identity")
     check("betas kept in order, oauth once", h["anthropic-beta"] == CC_BETAS, h["anthropic-beta"])
 
+# content-type is the proxy's own (it describes the re-encoded body), whatever the guest sent or didn't.
+for ct in ("application/json; charset=utf-7", "application/x-www-form-urlencoded", "text/plain; charset=utf-16"):
+    for name in ("Content-Type", "content-type", "CONTENT-TYPE"):
+        why, h = ap.upstream_headers([(name, ct)])
+        check(f"content-type {ct!r} not forwarded", why is None and h["content-type"] == "application/json", h)
+why, h = ap.upstream_headers([("Content-Type", "text/plain"), ("content-type", "application/json; charset=utf-7")])
+check("repeated content-type not forwarded", why is None and h["content-type"] == "application/json", h)
+why, h = ap.upstream_headers([])
+check("content-type set when the guest sent none", why is None and h["content-type"] == "application/json", h)
+check("content-type is not a forwarded header", "content-type" not in ap.FORWARD_HEADERS)
+
 # Case variants and repeats are all seen, merged into one lowercase header, and checked.
 why, h = ap.upstream_headers([("Anthropic-Beta", "effort-2025-11-24"), ("ANTHROPIC-BETA", "claude-code-20250219"),
                               ("anthropic-beta", "effort-2025-11-24")])
@@ -246,6 +257,52 @@ elif not secret.startswith(tuple({sys.prefix, sys.base_prefix, "/usr", "/etc"}))
     check("landlock: no writes", "write=denied" in res, res)
     check("landlock: resolver file behind a symlink readable", "resolv=read" in res, res)
     check("landlock: abstract sockets scoped (ABI 6+)", "abstract=denied" in res or int(res.split("abi=")[1].split()[0]) < 6, res)
+
+# Landlock TCP (ABI 4+): with connect_ports the proxy connects to those ports only and binds none; without
+# it (None) TCP is left alone. A loopback listener stands in for "some other service on the host".
+def landlock_tcp(ports_for):
+    lst = socket.socket(socket.AF_INET)
+    lst.bind(("127.0.0.1", 0))
+    lst.listen(4)
+    port = lst.getsockname()[1]
+    r, w = os.pipe()
+    child = os.fork()
+    if child == 0:
+        out = []
+        try:
+            out.append(f"abi={ap.install_landlock(remove_in=(), required=False, connect_ports=ports_for(port))}")
+            c = socket.socket(socket.AF_INET)
+            try:
+                c.connect(("127.0.0.1", port))
+                out.append("connect=ok")
+            except OSError as e:
+                out.append(f"connect={e.errno}")
+            b = socket.socket(socket.AF_INET)
+            try:
+                b.bind(("127.0.0.1", 0))
+                out.append("bind=ok")
+            except OSError as e:
+                out.append(f"bind={e.errno}")
+        except BaseException as e:
+            out.append(f"error={e!r}")
+        os.write(w, " ".join(out).encode())
+        os._exit(0)
+    os.waitpid(child, 0)
+    lst.close()
+    return os.read(r, 4096).decode()
+
+
+res = landlock_tcp(lambda port: (443,))
+if not res or "abi=0" in res or int(res.split("abi=")[1].split()[0]) < 4:
+    print("skip: Landlock TCP rules need ABI 4")
+else:
+    import errno
+    check("landlock: TCP connect to an unlisted port denied", f"connect={errno.EACCES}" in res, res)
+    check("landlock: TCP bind denied", f"bind={errno.EACCES}" in res, res)
+    res = landlock_tcp(lambda port: (443, port))
+    check("landlock: TCP connect to a listed port allowed", "connect=ok" in res and f"bind={errno.EACCES}" in res, res)
+    res = landlock_tcp(lambda port: None)
+    check("landlock: connect_ports=None leaves TCP alone", "connect=ok" in res and "bind=ok" in res, res)
 import io
 buf, keep = io.StringIO(), ap.LOG
 ap.LOG = buf
@@ -476,6 +533,46 @@ snippet = (
 rc = subprocess.run([sys.executable, "-I", "-c", snippet, os.path.join(here, "..", "scripts", "api-proxy.py")]).returncode
 check("seccomp: socketpair refused", rc == 0, rc)
 check("main denies socketpair", "extra_deny=(53,)" in open(os.path.join(here, "..", "scripts", "api-proxy.py")).read())
+
+# Content block types: unlisted_blocks names every block type outside ALLOW_BLOCKS, wherever a block list is.
+blk = lambda *content, role="user": {"role": role, "content": list(content)}
+T = lambda t, **kw: {"type": t, **kw}
+for req, want, what in [
+    (dict(messages=[blk(T("text", text="x"), T("image", source={"type": "base64"}), T("thinking"), T("redacted_thinking"),
+                        T("tool_use", id="t", name="n", input={}), T("tool_result", content=[T("text"), T("tool_reference")]),
+                        T("document", source={"type": "content", "content": [T("text"), T("image")]}),
+                        T("search_result", content=[T("text")]), T("compaction", content="x", tool_changes=[T("tool_removal")]),
+                        T("tool_addition"))], system=[T("text", text="s")]), [], "every listed type, nested ones included"),
+    (dict(messages=[{"role": "user", "content": "plain string"}], system="plain"), [], "string content has no blocks"),
+    (dict(messages=[blk(T("some_future_block", url="http://x/"))]), ["'some_future_block'"], "unknown type in a message"),
+    (dict(messages=[], system=[T("text"), T("new_system_block")]), ["'new_system_block'"], "unknown type in system"),
+    (dict(messages=[blk(T("tool_result", content=[T("fetched_page")]))]), ["'fetched_page'"], "unknown type inside a tool_result"),
+    (dict(messages=[blk(T("document", source={"type": "content", "content": [T("remote_image")]}))]), ["'remote_image'"],
+     "unknown type inside a document's content source"),
+    (dict(messages=[blk(T("compaction", tool_changes=[T("tool_swap")]))]), ["'tool_swap'"], "unknown type in tool_changes"),
+    (dict(messages=[blk({"text": "no type"})]), ["None"], "a block with no type"),
+    (dict(messages=[blk(T(7)), blk(T("Text")), blk(T("text "))]), ["'Text'", "'text '", "7"], "non-string and near-miss types"),
+    (dict(messages=[blk(T("tool_use", input={"content": [T("anything")]}))]), [], "tool_use input is the agent's own JSON"),
+    (dict(messages=[blk(T("b"), T("a"), T("a"))]), ["'a'", "'b'"], "sorted, each once"),
+    (dict(messages=[blk(T("x" * 5000))]), None, "a long type is cut"),
+    (dict(messages="nope", system={"type": "odd"}), [], "malformed messages and system are not this check's business"),
+]:
+    got = ap.unlisted_blocks(req)
+    check(f"blocks: {what}", got == want if want is not None else (len(got) == 1 and len(got[0]) < 80), got)
+check("blocks: default mode is log", ap.BLOCK_TYPES == "log")
+# Through the handler: log mode forwards and logs a NOTE; enforce refuses with a 403 and forwards nothing.
+ap.UpstreamConnection = FakeUp
+odd_body = body(messages=[blk(T("text", text="hi"), T("some_future_block", url="http://x/"))])
+keep_log, keep_limit, ap.LOG, ap.LOG_LIMIT = ap.LOG, ap.LOG_LIMIT, io.StringIO(), ap.LogLimit()
+n_sent = len(sent)
+check("blocks: log mode forwards an unlisted type", status("/v1/messages", b=odd_body) == 502 and len(sent) == n_sent + 1)
+check("blocks: log mode writes a NOTE naming it", " NOTE  POST /v1/messages (content block type 'some_future_block' not on the list; forwarded)" in ap.LOG.getvalue(), ap.LOG.getvalue())
+ap.BLOCK_TYPES = "enforce"
+check("blocks: enforce refuses an unlisted type", status("/v1/messages", b=odd_body) == 403 and len(sent) == n_sent + 1)
+check("blocks: enforce writes a DENY naming it", " DENY  POST /v1/messages (content block type 'some_future_block' not allowed)" in ap.LOG.getvalue(), ap.LOG.getvalue())
+check("blocks: enforce still forwards listed types", status("/v1/messages", b=body(messages=[blk(T("text", text="hi"))])) == 502 and len(sent) == n_sent + 2)
+check("blocks: seen types kept for the summary", ap.UNLISTED.seen == {"'some_future_block'"}, ap.UNLISTED.seen)
+ap.BLOCK_TYPES, ap.LOG, ap.LOG_LIMIT = "log", keep_log, keep_limit
 
 c = charged("error")
 check("handler: stream ended by an API error is charged what it streamed", 0 < c < 100, c)

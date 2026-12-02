@@ -36,6 +36,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -I tests/seccomp-test.py         # seccomp blo
 PYTHONDONTWRITEBYTECODE=1 python3 -I tests/tool-shell-test.py      # compiles guest/tool-shell.c without MDWE, runs probe
 PYTHONDONTWRITEBYTECODE=1 python3 -I tests/jail-policy-test.py    # static: the host-side hardening in the shell scripts stays in place
 PYTHONDONTWRITEBYTECODE=1 python3 -I tests/invisible-chars-test.py # no literal bidi/zero-width characters anywhere
+PYTHONDONTWRITEBYTECODE=1 python3 -I tests/signed-sums-test.py     # scripts/signed-sums.py: hash from the signed text only, bad signature fatal
 shellcheck -x -P SCRIPTDIR --severity=warning scripts/*.sh scripts/lean-agent-jail guest/*.sh
 ```
 

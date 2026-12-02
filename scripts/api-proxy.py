@@ -30,13 +30,15 @@ they finish, so concurrent requests count against each other and a budget is ove
 that crossed it; a stream cut off before its final count is charged the max_tokens it asked for, unless the API
 ended it with an error event (overloaded_error and the like), which is charged what it had streamed. Request bodies
 in memory are capped too (--max-inflight-bytes). After startup the proxy confines itself with Landlock (reads:
-interpreter, libraries, /etc; no writes; no abstract unix sockets) and, with pinned upstream addresses, may
-create no AF_UNIX socket.
+interpreter, libraries, /etc; no writes; no abstract unix sockets; TCP connects to port 443 only, plus 53 when
+it resolves the name itself; no TCP bind) and, with pinned upstream addresses, may create no AF_UNIX socket.
   --max-requests N       requests forwarded (default 500)
   --max-input-tokens N   input tokens, cache reads and writes included (default 50,000,000)
   --max-output-tokens N  output tokens (default 1,000,000)
   --rpm N                requests per rolling minute (default 60)
   --models LIST          comma-separated allowed models, trailing * is a prefix (default: any)
+  --block-types MODE     a content block type not in ALLOW_BLOCKS: log (default) forwards it and logs a NOTE
+                         line; enforce refuses it. See ALLOW_BLOCKS for why log is the default.
 
 Usage: api-proxy.py --listen /path/vsock.sock_8080 --token-file ~/.config/lean-kernel/oauth-token
 """
@@ -69,7 +71,12 @@ MAX_BODY = 32 << 20
 # mean, so a body check that ignored them would be checking the wrong request: they are checked here, and
 # everything not named (x-stainless-*, x-claude-code-session-id, anthropic-dangerous-direct-browser-access,
 # cookies, credentials, ...) is dropped. Names are matched case-insensitively and every repeat is seen.
-FORWARD_HEADERS = frozenset({"content-type", "accept", "user-agent", "x-app"})
+# Not content-type: it says how the body's bytes are to be read (a charset parameter, another media type),
+# and the body that goes upstream is the proxy's own re-encoding (canonical(): ASCII JSON), so the proxy
+# states its type itself (CONTENT_TYPE) whatever the guest sent. A guest "application/json; charset=utf-7"
+# passed through would ask the server to decode +ACI- inside a checked string as a quote.
+FORWARD_HEADERS = frozenset({"accept", "user-agent", "x-app"})
+CONTENT_TYPE = "application/json"
 ANTHROPIC_VERSION = "2023-06-01"
 # anthropic-beta values are a DENYLIST, not an allowlist. The body policy (ALLOW_FIELDS, client tools
 # only, inline sources only) is the real wall: a beta header does nothing on its own -- it only changes
@@ -98,8 +105,12 @@ DENY_BETA_PREFIXES = (
 # Anything that makes Anthropic's servers reach out on the agent's behalf turns the API into a route
 # to arbitrary hosts (a URL with data in its query string): server tools (web fetch/search, code
 # execution, ...), remote MCP servers, containers, and content blocks whose source is a URL or an
-# uploaded file. Everything here is an allowlist, so a field or source type added to the API later is
-# refused until someone reads what it does and adds it. A refusal names the field in the DENY line.
+# uploaded file. What is an allowlist, so that something added to the API later is refused until someone reads
+# what it does and adds it: top-level fields (ALLOW_FIELDS), tool types (_tool_why) and source types
+# (ALLOW_SOURCES). A refusal names the field in the DENY line. Content block types are checked against
+# ALLOW_BLOCKS, which only refuses with --block-types enforce (see there). Below the top level nothing else is
+# an allowlist: _walk looks for the shapes it knows (a "source", a tool definition), so a new block type that
+# names something to fetch in a field of its own is caught by ALLOW_BLOCKS or not at all.
 #
 # Top-level request fields that are forwarded. Anything else (mcp_servers, container, ...) is a 403.
 # The second group is what the pinned Claude Code (VERSION: CLAUDE_CODE_VERSION) adds to its request
@@ -117,6 +128,22 @@ ALLOW_FIELDS = frozenset({
 # Content block "source" types that carry their data inline. Not "url" (the server fetches it) and not
 # "file" (a Files API upload, which this proxy never allows the agent to make or reference).
 ALLOW_SOURCES = frozenset({"base64", "text", "content"})
+# Content block types (the items of "system", of each message's "content", and of a "content" or
+# "tool_changes" list inside one of those): the ones whose fields this file has read. Each carries its data
+# inline, or is covered by a rule above (image/document/search_result: ALLOW_SOURCES; tool_addition/removal:
+# _walk; tool_use: its input is the agent's own JSON).
+#
+# This list was NOT traced against a live session of the pinned Claude Code, unlike jail-exec's syscalls: the
+# binary also names block types whose request shape was not confirmed (fallback, connector_text, ...). So the
+# default, --block-types log, forwards a request with an unlisted type and logs a NOTE line naming it (and the
+# session summary lists every one seen); --block-types enforce refuses it with a 403. Run a real session, read
+# the NOTE lines, add what belongs here after reading what the block does, then enforce (AGENT_BLOCK_TYPES=enforce,
+# HOWTO "Bump"). On a Claude Code bump, do it again.
+ALLOW_BLOCKS = frozenset({
+    "text", "image", "document", "tool_use", "tool_result", "thinking", "redacted_thinking", "search_result",
+    "tool_reference", "tool_addition", "tool_removal", "compaction",
+})
+BLOCK_TYPES = "log"   # main() sets it from --block-types
 MAX_DEPTH = 64
 MAX_LOG_LINE = 1024
 # The guest's placeholder credential: scripts/mkrootfs-agent.sh sets CLAUDE_CODE_OAUTH_TOKEN to it, and
@@ -226,6 +253,58 @@ def _walk(v, depth=0, kind="top"):
     return None
 
 
+def unlisted_blocks(req):
+    """The content block types in req that are not in ALLOW_BLOCKS, sorted, each once (as _short text: a
+    block with no type shows as None). Call it on a request _walk has passed, so the depth is bounded."""
+    odd = set()
+
+    def blocks(items):
+        for b in items:
+            if not isinstance(b, dict):
+                continue   # a bare string where a block could be: nothing to name
+            t = b.get("type")
+            if not isinstance(t, str) or t not in ALLOW_BLOCKS:
+                odd.add(_short(t))
+            inside(b, "input" if t in ("tool_use", "server_tool_use") else None)
+
+    def inside(v, skip=None):   # block lists nested in a block: tool_result.content, source.content, tool_changes
+        if isinstance(v, dict):
+            for k, x in v.items():
+                if k == skip:
+                    continue
+                if k in ("content", "tool_changes") and isinstance(x, list):
+                    blocks(x)
+                else:
+                    inside(x)
+        elif isinstance(v, list):
+            for x in v:
+                inside(x)
+
+    if isinstance(req.get("system"), list):
+        blocks(req["system"])
+    for m in req.get("messages") if isinstance(req.get("messages"), list) else ():
+        if isinstance(m, dict) and isinstance(m.get("content"), list):
+            blocks(m["content"])
+    return sorted(odd)
+
+
+class UnlistedBlocks:
+    """Every unlisted block type seen this session (at most 32 names), for the summary: the list to read
+    before turning --block-types enforce on."""
+
+    def __init__(self):
+        self.seen, self.lock = set(), threading.Lock()
+
+    def add(self, types):
+        with self.lock:
+            for t in types:
+                if len(self.seen) < 32:
+                    self.seen.add(t)
+
+
+UNLISTED = UnlistedBlocks()
+
+
 class DuplicateKey(ValueError):
     pass
 
@@ -304,6 +383,7 @@ def upstream_headers(items):
     for b in betas:
         if b.lower().startswith(DENY_BETA_PREFIXES):
             return f"beta {b[:64]!r} not allowed", None
+    out["content-type"] = CONTENT_TYPE
     out["anthropic-version"] = ANTHROPIC_VERSION
     out["anthropic-beta"] = ",".join(dict.fromkeys(betas + [OAUTH_BETA]))
     out["authorization"] = "Bearer " + TOKEN
@@ -677,6 +757,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if why:
             log(f"DENY  {self.command} {path_only} ({why})")
             return self.deny(403, why)
+        odd = unlisted_blocks(req)
+        if odd:
+            UNLISTED.add(odd)
+            names = ", ".join(odd[:4]) + (", ..." if len(odd) > 4 else "")
+            if BLOCK_TYPES == "enforce":
+                log(f"DENY  {self.command} {path_only} (content block type {names} not allowed)")
+                return self.deny(403, f"content block type {odd[0]} not allowed")
+            log(f"NOTE  {self.command} {path_only} (content block type {names} not on the list; forwarded)")
         body = canonical(req)  # forward what was checked, not what was sent
         if not canary:  # JSON escapes are decoded now: "\u0070laceholder-..." is plain text here
             CANARY_HITS.check(self.command, path_only, body)
@@ -895,13 +983,16 @@ RESOLVER_FILES = ("/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/
                   "/etc/services", "/etc/localtime")
 
 
-def install_landlock(remove_in=(), required=True):
+def install_landlock(remove_in=(), required=True, connect_ports=None):
     """Confine this process with Landlock: it may read the interpreter, the libraries and /etc (certificates,
     resolver, NSS) and nothing else on disk, write nowhere, delete files only in the directories named in
     remove_in (its own socket), and (Landlock ABI 6+) neither connect to abstract unix sockets of other
     processes nor signal them. Without it a compromised proxy reads every world-readable file on the host and
-    reaches host abstract sockets, which have no permission check. Returns the ABI used; raises OSError if
-    it can't be applied and required is set, else returns 0."""
+    reaches host abstract sockets, which have no permission check. connect_ports (Landlock ABI 4+): the only
+    TCP ports it may connect to, and it may bind none; None leaves TCP alone. The jail's nftables rule already
+    limits the proxy's uid to the API's addresses, but the unjailed proxy has no such rule, and without this a
+    compromised one reaches every TCP service on the host's loopback and network. Returns the ABI used;
+    raises OSError if it can't be applied and required is set, else returns 0."""
     import ctypes
     import ssl
     import struct
@@ -923,8 +1014,9 @@ def install_landlock(remove_in=(), required=True):
         # Filesystem rights by ABI: 0-12 always, REFER (2), TRUNCATE (3), IOCTL_DEV (5).
         fs = 0x1FFF | (1 << 13 if abi >= 2 else 0) | (1 << 14 if abi >= 3 else 0) | (1 << 15 if abi >= 5 else 0)
         scoped = 0x3 if abi >= 6 else 0               # abstract unix sockets, signals
+        net = 0x3 if abi >= 4 and connect_ports is not None else 0   # BIND_TCP | CONNECT_TCP
         size = 24 if abi >= 6 else 16 if abi >= 4 else 8
-        attr = ctypes.create_string_buffer(struct.pack("<QQQ", fs, 0, scoped)[:size])
+        attr = ctypes.create_string_buffer(struct.pack("<QQQ", fs, net, scoped)[:size])
         rs = sc(NR_CREATE, ctypes.addressof(attr), size, 0)
     except OSError as e:
         if required:
@@ -962,6 +1054,8 @@ def install_landlock(remove_in=(), required=True):
                 sc(NR_ADD, rs, 1, ctypes.create_string_buffer(struct.pack("<Qi", access, fd)), 0)   # PATH_BENEATH
             finally:
                 os.close(fd)
+        for port in (connect_ports or ()) if net else ():
+            sc(NR_ADD, rs, 2, ctypes.create_string_buffer(struct.pack("<QQ", 0x2, port)), 0)   # NET_PORT, CONNECT_TCP
         if libc.prctl(38, ctypes.c_ulong(1), ctypes.c_ulong(0), ctypes.c_ulong(0), ctypes.c_ulong(0)) != 0:
             raise OSError(ctypes.get_errno(), "prctl(PR_SET_NO_NEW_PRIVS)")
         sc(NR_RESTRICT, rs, 0)
@@ -975,7 +1069,7 @@ def install_landlock(remove_in=(), required=True):
 
 
 def main():
-    global TOKEN, LOG, BUDGET, ADDRS
+    global TOKEN, LOG, BUDGET, ADDRS, BLOCK_TYPES
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--listen", required=True, help="Unix socket path (<vsock uds_path>_<port>)")
     tok = ap.add_mutually_exclusive_group(required=True)
@@ -987,6 +1081,8 @@ def main():
     ap.add_argument("--max-output-tokens", type=int, default=1_000_000)
     ap.add_argument("--rpm", type=int, default=60)
     ap.add_argument("--models", default="")
+    ap.add_argument("--block-types", choices=("log", "enforce"), default="log",
+                    help="a content block type not in ALLOW_BLOCKS: log forwards it with a NOTE line, enforce refuses it (default log)")
     ap.add_argument("--max-connections", type=int, default=16, help="concurrent guest connections (default 16)")
     ap.add_argument("--idle-timeout", type=float, default=30, help="seconds a guest connection may sit idle (default 30)")
     ap.add_argument("--max-inflight-bytes", type=int, default=128 << 20,
@@ -999,6 +1095,7 @@ def main():
     a = ap.parse_args()
     BUDGET = Budget(a.max_requests, a.max_input_tokens, a.max_output_tokens, a.rpm, a.models)
     ADDRS = a.upstream_addr
+    BLOCK_TYPES = a.block_types
     INFLIGHT.cap = max(0, a.max_inflight_bytes)
     Server.max_connections = max(1, a.max_connections)
     Handler.timeout = a.idle_timeout
@@ -1031,6 +1128,7 @@ def main():
         log(f"upstream: {UPSTREAM} pinned to {', '.join(ADDRS)} (no DNS)", always=True)
     log(f"budget: requests {a.max_requests or 'unlimited'}, input tokens {a.max_input_tokens or 'unlimited'}, "
         f"output tokens {a.max_output_tokens or 'unlimited'}, {a.rpm or 'unlimited'}/min, models {a.models or 'any'}", always=True)
+    log(f"content block types: {'unlisted ones refused' if BLOCK_TYPES == 'enforce' else 'unlisted ones logged and forwarded (--block-types enforce refuses them)'}", always=True)
     log(f"limits: {Server.max_connections} connections, {a.idle_timeout:g}s idle timeout, "
         f"{a.max_log_lines} log lines", always=True)
     # Token read, log open, socket bound: from here on the proxy only serves. Unix sockets for the guest,
@@ -1044,11 +1142,15 @@ def main():
 
     if a.landlock != "off":
         try:
-            abi = install_landlock(remove_in=(os.path.dirname(os.path.abspath(a.listen)),), required=a.landlock == "require")
+            # TCP: the API on 443. Unpinned, glibc's resolver also retries a truncated answer over TCP 53.
+            ports = (443,) if ADDRS else (443, 53)
+            abi = install_landlock(remove_in=(os.path.dirname(os.path.abspath(a.listen)),), required=a.landlock == "require",
+                                   connect_ports=ports)
         except OSError as e:
             unbind()
             sys.exit(f"api-proxy: {e}; not running without Landlock (--landlock require)")
         log(f"landlock: ABI {abi} (reads: interpreter, libraries, /etc; no writes; "
+            f"{'TCP connect to ' + '/'.join(map(str, ports)) + ' only, no TCP bind' if abi >= 4 else 'TCP not limited before ABI 4'}; "
             f"{'abstract sockets and signals scoped' if abi >= 6 else 'no scoping before ABI 6'})" if abi
             else "landlock: not available on this kernel, running without it", always=True)
     # With the upstream addresses pinned (the jail) nothing resolves a name, so no AF_UNIX socket is needed
@@ -1073,6 +1175,9 @@ def main():
         dropped = LOG_LIMIT.dropped
         log(BUDGET.summary() + f", {getattr(srv, 'refused', 0)} connections over the limit"
             + (f", {dropped} log lines dropped" if dropped else ""), always=True)
+        if UNLISTED.seen:
+            log(f"NOTE  content block types not in ALLOW_BLOCKS this session ({'refused' if BLOCK_TYPES == 'enforce' else 'forwarded'}): "
+                + ", ".join(sorted(UNLISTED.seen)), always=True)
         if CANARY_HITS.count:
             log(f"CANARY {CANARY_HITS.count} request(s) this session carried the guest's placeholder "
                 "credential in the body; read the conversation for a prompt injection", always=True)

@@ -49,5 +49,35 @@ check("setup: extracts the checked copy", 'tar xzf "$tgz" -C "$tmp"' in setup an
 # No network installer piped into a shell.
 check("sbom: no curl | sh", not re.search(r"curl[^\n]*\|\s*(ba)?sh", sbom.replace("Do not pipe", "")))
 
+# The wrapper's settings come from the root-owned conf only: each one is unset before the conf is sourced.
+m = re.search(r'\nunset ([^\n]*\\\n[^\n]*)\n.*?\nsource "\$CONF"', jail, re.S)
+unset = set(m.group(1).replace("\\\n", " ").split()) if m else set()
+used = set(re.findall(r'\$\{?((?:PROXY_|FC_UID_)[A-Z_]+|MEM_MAX|PIDS_MAX|CPU_MAX|CGROUPS|OWNER|REPO|OUT|TOKEN_FILE)\b', jail))
+check(f"wrapper: conf variables unset before the conf is read (missing: {sorted(used - unset)})", m is not None and used <= unset)
+# An nftables table that already exists is checked for the egress rules before it is relied on.
+check("wrapper: existing egress table validated", re.search(r'nft -n list chain inet "\$NFT_TABLE" output.*?reject.*?\|\| die', jail, re.S) is not None)
+# The scratch copy-back reads a regular file, bounded, as Firecracker's uid.
+check("wrapper: scratch copy-back bounded", 'as_fc head -c "${FSIZE_MAX:-0}" -- "$jail/scratch.ext4"' in jail
+      and 'as_fc test -f "$jail/scratch.ext4" -a ! -L "$jail/scratch.ext4"' in jail and 'as_fc cat' not in jail)
+# What the guest can make the host store is capped: the headless console log and Firecracker's stderr.
+check("run-agent: headless log capped", re.search(r"tr -d '\\r' \| \{ head -c \"\$log_max\"; cat > /dev/null; \} > \"\$log\"", run) is not None
+      and "log_full == 0 ]] || die" in run)
+check("run-agent: sanitize does not read its whole input at once", "stdin.buffer.read()" not in run)
+check("wrapper: firecracker.log capped", re.search(r'head -c "\$2" >> "\$1"; cat > /dev/null\' sh "\$RUNDIR/firecracker\.log" "\$FC_LOG_MAX"', jail) is not None)
+# The proxy's block-type mode reaches the jailed proxy as one of two fixed words, and run-agent refuses a wrapper
+# that would not understand it.
+check("wrapper: block-types takes log or enforce only", re.search(r'block-types=\*\)\s+v="\$\{arg#\*=\}"; \[\[ "\$v" == log \|\| "\$v" == enforce \]\] \|\| die', jail) is not None)
+check("run-agent: block-types passed and the wrapper checked for it", 'block-types="$block_types"' in run and "block-types=\\*)' \"$WRAPPER\"" in run)
+# Every host-side python3 runs isolated (-I): without it PYTHONPATH is honoured, and "python3 -" also puts the
+# current directory on sys.path, so a json.py wherever the script was started from would run as the owner.
+scripts_dir = os.path.join(root, "scripts")
+for name in sorted(os.listdir(scripts_dir)):
+    if not (name.endswith(".sh") or name == "lean-agent-jail"):
+        continue
+    for n, line in enumerate(open(os.path.join(scripts_dir, name)), 1):
+        # An invocation: python3 followed by an option, "-" (a script on stdin) or a script path.
+        if not line.lstrip().startswith("#") and re.search(r"\bpython3\s+(?!-I\s)(-|\S*\.py\b)", line):
+            check(f"scripts/{name}:{n}: python3 without -I", False)
+
 print("FAIL" if fails else "ok", f"({fails} failures)")
 sys.exit(1 if fails else 0)

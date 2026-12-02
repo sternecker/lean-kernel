@@ -280,8 +280,11 @@ Prints `up to date` or `BEHIND: pinned X, current longterm Y`. When behind:
 
 1. Edit `VERSION`: set `KERNEL_VERSION=<new>`, then run `scripts/fetch-kernel.sh --pin` and copy the
    `KERNEL_SHA256=` line it prints into `VERSION`. It reports whether the signature on kernel.org's
-   `sha256sums.asc` checked out. That only works if gpg has the kernel.org autosigner key
-   (`gpg --locate-keys autosigner@kernel.org`, once). `make fetch` refuses any tarball that doesn't match the pin.
+   `sha256sums.asc` checked out, with the signing key's fingerprint, and warns when it could not check. That
+   only works if gpg has the kernel.org autosigner key (`gpg --locate-keys autosigner@kernel.org`, once).
+   The hash is read from the signed text only (`scripts/signed-sums.py`), and a bad signature, or a list
+   that is anything but one signed message, stops `--pin` and `make fetch`. `make fetch` refuses any tarball
+   that doesn't match the pin.
 2. `rm -f out/scripts/basic/randstruct.seed` so the new kernel gets a fresh RANDSTRUCT layout (the
    seed otherwise survives every rebuild; see NOTES §5). Then `make fetch config build check` and
    reboot-test with `make run`:
@@ -368,8 +371,12 @@ is fetched server-side), anywhere in the messages, tool results included. That i
 mid-conversation (`tool_definition` blocks). Otherwise a URL with data in its query string would be a way out. The
 body checks are allowlists: top-level fields (`ALLOW_FIELDS`), source types (`ALLOW_SOURCES`: base64, text,
 content), the query string (none, or `beta=true`), and request headers (`FORWARD_HEADERS`; the rest dropped),
-with `anthropic-version` pinned. A field the API adds later is refused, with its name in the DENY line, until
-it's read and added. `anthropic-beta` is instead a **denylist** (`DENY_BETA_PREFIXES`): any beta is forwarded
+with `anthropic-version` pinned and `content-type` set by the proxy. A field the API adds later is refused, with
+its name in the DENY line, until it's read and added. Content block types have a list too (`ALLOW_BLOCKS`), but
+it has not been traced against a live session, so by default (`AGENT_BLOCK_TYPES=log`) a block type not on it
+is forwarded and reported: a `NOTE` line per request, and after the run a `***` line listing every one seen.
+`AGENT_BLOCK_TYPES=enforce` refuses them with a 403. Until it is enforced, a new block type that names something
+to fetch in a field of its own (not a `source`, not a tool) is not refused by anything. `anthropic-beta` is instead a **denylist** (`DENY_BETA_PREFIXES`): any beta is forwarded
 except the server-reaching, server-state and costly families, matched by name stem (ignoring case) so a date bump stays refused.
 A beta only changes what a request *field* means, and the body allowlist already gates every field that could
 carry a fetch, so an unreviewed beta is let through but can do no more than the allowed body permits — which is
@@ -477,6 +484,9 @@ A newer host version is noted and ignored. To bump:
 2. Redo the syscall trace (6c), because the allowlist was traced against the old version.
 3. Recheck the proxy's `ALLOW_FIELDS` (`scripts/api-proxy.py`): a new top-level field shows up as `API Error: 403
    field 'X' not allowed` in Claude Code and a DENY line in `out/agent-proxy.log`. Find what X does before adding it.
+4. Recheck the proxy's `ALLOW_BLOCKS`: run a session that uses the tools you use with `AGENT_BLOCK_TYPES=log` and
+   read the `NOTE` lines and the `***` line after the run. Find what each new block type carries before adding it;
+   then run with `AGENT_BLOCK_TYPES=enforce`.
 5. Recheck `DENY_BETA_PREFIXES`. Betas are a denylist now, so a new *safe* beta needs nothing — it is forwarded.
    What to look for instead is a new *dangerous* family, or an existing allowed field gaining a fetch/server-state
    meaning under a new beta. Read the new version's beta table (the `k("name","value")` calls in the binary's

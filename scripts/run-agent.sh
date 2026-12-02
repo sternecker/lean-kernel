@@ -9,9 +9,12 @@
 #   AGENT_MAX_REQUESTS=500 AGENT_MAX_INPUT_TOKENS=50000000 AGENT_MAX_OUTPUT_TOKENS=1000000 AGENT_RPM=60
 #                                      per-session proxy budget (0 = unlimited); AGENT_MODELS='claude-sonnet-*,...'
 #                                      limits models. Usage and totals: out/agent-proxy.log
+#   AGENT_BLOCK_TYPES=log|enforce      a content block type the proxy does not list (api-proxy.py, ALLOW_BLOCKS):
+#                                      log (default) forwards it and reports it after the run, enforce refuses it
 #   AGENT_SELFTEST=1 (make agent-test)  boot the agent image, check its hardening, no Claude Code, no tokens
 #   AGENT_STRACE=1                     trace agent + bridge syscalls (image built with STRACE=1 make agent-rootfs)
 #   AGENT_EXEC=1                       allow exec on /tmp and /home/agent (default noexec)
+#   AGENT_LOG_MAX_MB=64                most guest output kept in agent.log (headless); more than that fails the run
 #   KEEP_SCRATCH=1                     start from out/scratch-agent.ext4 and save the home back to it
 #                                      (one KEEP_SCRATCH run at a time; without it, the home is discarded)
 #   JAIL=1|0|auto                      1 (default): require the jailer (sudo scripts/jail-setup.sh once).
@@ -48,6 +51,10 @@ esac
   || die "the installed $WRAPPER predates the tightened seccomp filter; rerun: sudo scripts/jail-setup.sh"
 [[ $jailed == 0 ]] || { grep -q -e '--new-pid-ns' "$WRAPPER" && grep -q -e '--landlock require' "$WRAPPER"; } \
   || die "the installed $WRAPPER predates the PID namespace and the proxy's Landlock; rerun: sudo scripts/jail-setup.sh"
+[[ $jailed == 0 ]] || grep -q -e 'block-types=\*)' "$WRAPPER" \
+  || die "the installed $WRAPPER predates the proxy's block-types option; rerun: sudo scripts/jail-setup.sh"
+block_types="${AGENT_BLOCK_TYPES:-log}"
+[[ "$block_types" == log || "$block_types" == enforce ]] || die "AGENT_BLOCK_TYPES must be log or enforce"
 [[ $jailed == 1 || -x "$FC" ]] || die "firecracker missing; run make deps"
 # Every Firecracker here runs under the tightened release filter (scripts/seccomp-filter.sh); the jail
 # uses the root-owned copy jail-setup built, the unjailed path the one in out/.
@@ -143,11 +150,22 @@ truncate -s %4096 "$task_img"
 # so nothing the guest prints can send escape sequences to the host's terminal emulator, and the
 # bidi/format controls (U+061C, U+200B-U+200F, U+202A-U+202E, U+2066-U+2069, U+FEFF) that reorder or
 # hide text on screen.
+# Read and written a block at a time (the pattern is one character wide, so a block boundary can't split a
+# match, and the incremental decoder holds a character cut by one): the guest decides how much there is.
 sanitize() {
-  python3 -I -c 'import re, sys
-sys.stdout.write(re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]", "", sys.stdin.buffer.read().decode("utf-8", "replace")))'
+  python3 -I -c 'import codecs, re, sys
+bad = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+dec = codecs.getincrementaldecoder("utf-8")("replace")
+while True:
+    block = sys.stdin.buffer.read(1 << 16)
+    sys.stdout.write(bad.sub("", dec.decode(block, final=not block)))
+    if not block:
+        break'
 }
 log="$RUN/agent.log"
+log_max_mb="${AGENT_LOG_MAX_MB:-64}"
+[[ "$log_max_mb" =~ ^[1-9][0-9]{0,4}$ ]] || die "AGENT_LOG_MAX_MB must be a number of MiB from 1 to 99999"
+log_max=$(( log_max_mb << 20 ))
 plog="$RUN/agent-proxy.log"
 # Jailed: Firecracker's own stderr (jailer errors, VMM errors), kept off the terminal and shown stripped.
 fclog="$RUN/firecracker.log"
@@ -159,6 +177,14 @@ show_canary() {
   [[ "${n:-0}" -gt 0 ]] || return 0
   echo "*** CANARY: $n request(s) carried the guest's placeholder credential in the body: the agent read its"
   echo "*** own credential into the conversation. Suspect a prompt injection; see $plog"
+}
+# Content block types the proxy saw that its list does not have (api-proxy.py, ALLOW_BLOCKS): the proxy's
+# end-of-session line, anchored on the timestamp like the canary's. The type names are the guest's text.
+show_blocks() {
+  local l; l="$(grep -E '^[0-9]{2}:[0-9]{2}:[0-9]{2} NOTE  content block types not in ALLOW_BLOCKS ' "$plog" 2>/dev/null | tail -n 1 | cut -c10-)" || true
+  [[ -n "$l" ]] || return 0
+  echo "*** $l" | sanitize
+  echo "*** Read what each does before adding it to ALLOW_BLOCKS; AGENT_BLOCK_TYPES=enforce refuses unlisted ones (HOWTO, proxy)."
 }
 # The guest's exit status: the last AGENT-EXIT line init printed (agent lines are prefixed "| ").
 agent_exit() { grep '^AGENT-EXIT=' "$log" | tail -n 1; }
@@ -172,7 +198,7 @@ if [[ -t 0 ]]; then read -r rows cols < <(stty size) || true; fi
 cfg="$RUN/vm-agent.json"
 sed -e "s|@KERNEL@|$OUT/bzImage|" -e "s|@ROOTFS@|$OUT/rootfs-agent.ext4|" -e "s|@VSOCK@|$vsock|" \
     "$ROOT/vm/vm.json.in" > "$cfg"
-python3 - "$cfg" "$scratch" "$task_img" "$mode" "$rows" "$cols" "${TERM:-xterm-256color}" "${AGENT_EXEC:-0}" "${AGENT_STRACE:-0}" <<'EOF'
+python3 -I - "$cfg" "$scratch" "$task_img" "$mode" "$rows" "$cols" "${TERM:-xterm-256color}" "${AGENT_EXEC:-0}" "${AGENT_STRACE:-0}" <<'EOF'
 import json, sys
 p, scratch, task_img, mode, rows, cols, term, agent_exec, agent_strace = sys.argv[1:]
 c = json.load(open(p))
@@ -203,10 +229,11 @@ json.dump(c, open(p, "w"), indent=2)
 EOF
 
 budget=(max-requests="${AGENT_MAX_REQUESTS:-500}" max-input-tokens="${AGENT_MAX_INPUT_TOKENS:-50000000}"
-        max-output-tokens="${AGENT_MAX_OUTPUT_TOKENS:-1000000}" rpm="${AGENT_RPM:-60}" models="${AGENT_MODELS:-}")
+        max-output-tokens="${AGENT_MAX_OUTPUT_TOKENS:-1000000}" rpm="${AGENT_RPM:-60}" models="${AGENT_MODELS:-}"
+        block-types="$block_types")
 if [[ $jailed == 1 ]]; then
   # Same VM, with paths as Firecracker sees them inside the chroot lean-agent-jail builds.
-  python3 - "$cfg" "$RUN/vm-jail.json" <<'EOF'
+  python3 -I - "$cfg" "$RUN/vm-jail.json" <<'EOF'
 import json, sys
 c = json.load(open(sys.argv[1]))
 c["boot-source"]["kernel_image_path"] = "bzImage"
@@ -232,7 +259,11 @@ fi
 if [[ "$mode" == headless || "$mode" == selftest ]]; then
   if [[ "$mode" == selftest ]]; then note "agent VM self-test ($where): hardening checks, no tokens spent; run $run_id"
   else note "headless agent VM ($where); run $run_id; task: $TASK"; fi
-  timeout "${TIMEOUT:-600}" "${launch[@]}" </dev/null 2>&1 | tr -d '\r' > "$log" || true
+  # The guest decides how much it prints, and all of it lands on the host's disk: keep at most log_max bytes
+  # and read the rest to nowhere, so the VM runs on to its end (or TIMEOUT) instead of dying on a closed pipe.
+  # A run that hit the cap has lost its AGENT-EXIT line and fails below, saying why.
+  timeout "${TIMEOUT:-600}" "${launch[@]}" </dev/null 2>&1 | tr -d '\r' | { head -c "$log_max"; cat > /dev/null; } > "$log" || true
+  log_full=0; [[ "$(stat -c %s "$log")" -ge "$log_max" ]] && log_full=1
   sed -n '/^AGENT-START$/,/^AGENT-EXIT=/p' "$log" | sed '1d; s/^| //' | sanitize
   for f in agent socat; do  # AGENT_STRACE=1: syscall summaries, traced from outside the jail
     grep -q "^STRACE-BEGIN $f\$" "$log" || continue
@@ -244,10 +275,12 @@ if [[ "$mode" == headless || "$mode" == selftest ]]; then
   echo "--- proxy log ---"; tail -n 20 "$plog" 2>/dev/null | sanitize
   show_fclog
   show_canary
+  show_blocks
   # Printed by init after the agent exits: whether Claude Code loaded the image's managed settings.
   grep -m1 '^MANAGED-HOOKS=' "$log" | sed 's/^/managed settings: /; s/MANAGED-HOOKS=//' | sanitize || true   # absent in selftest mode
   # Agent output lines start with "| "; skip them so an agent that merely mentions a panic is not one.
   grep -v '^| ' "$log" | grep -q 'Kernel panic' && die "guest panicked; see $log"
+  [[ $log_full == 0 ]] || die "guest output reached AGENT_LOG_MAX_MB=$((log_max >> 20)) MiB and was cut there, so the run's result is unknown; see $log"
   if [[ "$mode" == selftest ]]; then
     [[ "$(agent_exit)" == AGENT-EXIT=0 ]] || die "agent self-test failed (SELFTEST FAIL lines above); see $log"
     echo "agent-test: ok ($(grep -c '^SELFTEST PASS' "$log") checks)"
@@ -272,4 +305,5 @@ else
   [[ -n "$cleanup_tty" ]] && stty "$cleanup_tty"   # cooked again for the tail below; finish() restores and flushes too
   show_fclog
   show_canary
+  show_blocks
 fi

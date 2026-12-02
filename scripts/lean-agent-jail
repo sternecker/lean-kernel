@@ -6,6 +6,7 @@
 #
 #   sudo lean-agent-jail --check                 verify the installation, start nothing
 #   sudo lean-agent-jail run=ID [max-requests=N] [max-input-tokens=N] [max-output-tokens=N] [rpm=N] [models=LIST]
+#                        [block-types=log|enforce]
 #
 # Inputs come from OUT (from /etc/lean-agent.conf), prepared by run-agent.sh as OWNER: bzImage and
 # rootfs-agent.ext4 from OUT, and from the run's own directory OUT/runs/ID (so runs can overlap):
@@ -51,8 +52,16 @@ die() { echo "lean-agent-jail: $*" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || die "run through sudo"
 [[ -f $CONF && "$(stat -c '%u' "$CONF")" == 0 && ! -L $CONF ]] || die "$CONF missing or not root-owned; run scripts/jail-setup.sh"
 (( ( 8#$(stat -c '%a' "$CONF") & 8#022 ) == 0 )) || die "$CONF is group/world-writable"
+# Every setting comes from $CONF, never from the caller's environment: sudo's env_reset normally strips it,
+# but that is a sudoers default this script should not depend on (a SETENV tag, env_keep, !env_reset), and the
+# optional ones below ($CONF does not have to set them) would otherwise be the caller's to choose.
+unset OWNER REPO OUT TOKEN_FILE MEM_MAX PIDS_MAX CPU_MAX CGROUPS FC_UID_BASE FC_UID_COUNT \
+      PROXY_MEM_MAX PROXY_PIDS_MAX PROXY_CPU_MAX
 # shellcheck disable=SC1090
 source "$CONF"   # OWNER REPO OUT TOKEN_FILE MEM_MAX PIDS_MAX CPU_MAX CGROUPS
+for v in OWNER REPO OUT TOKEN_FILE; do [[ -n "${!v:-}" ]] || die "$CONF does not set $v; rerun scripts/jail-setup.sh"; done
+[[ "${CGROUPS:-1}" != 1 || ( -n "${MEM_MAX:-}" && -n "${PIDS_MAX:-}" && -n "${CPU_MAX:-}" ) ]] \
+  || die "$CONF does not set MEM_MAX, PIDS_MAX and CPU_MAX; rerun scripts/jail-setup.sh"
 [[ "${SUDO_USER:-}" == "$OWNER" ]] || die "only $OWNER may run this"
 owner_gid="$(id -g "$OWNER")"
 as_owner() { setpriv --reuid="$OWNER" --regid="$owner_gid" --init-groups --no-new-privs -- "$@"; }
@@ -151,6 +160,16 @@ table inet $NFT_TABLE {
 }
 EOF
   fi
+  # A table that already exists is only trusted if it still carries those rules for today's lean-proxy uid:
+  # one left by an older version of this script, edited by hand, or written for a uid that has since changed
+  # would otherwise be taken for the egress wall while enforcing something else, or nothing.
+  local chain
+  chain="$(nft -n list chain inet "$NFT_TABLE" output 2>/dev/null)" || die "nftables table inet $NFT_TABLE has no output chain; remove it (nft delete table inet $NFT_TABLE) and rerun"
+  grep -qE 'hook output' <<<"$chain" \
+    && grep -qE "skuid $proxy_uid ip daddr @api4 tcp dport 443 accept" <<<"$chain" \
+    && grep -qE "skuid $proxy_uid ip6 daddr @api6 tcp dport 443 accept" <<<"$chain" \
+    && grep -qE "skuid $proxy_uid( counter( packets [0-9]+ bytes [0-9]+)?)? reject" <<<"$chain" \
+    || die "nftables table inet $NFT_TABLE does not hold the expected rules for uid $proxy_uid; remove it (nft delete table inet $NFT_TABLE) and rerun"
   mapfile -t addrs < <(getent ahostsv4 "$UPSTREAM" | awk '{print $1}' | sort -u)
   [[ ${#addrs[@]} -gt 0 ]] || die "can't resolve $UPSTREAM"
   upstream_args=()
@@ -256,6 +275,9 @@ for arg in "$@"; do
     models=*)
       v="${arg#*=}"; [[ "$v" =~ ^[A-Za-z0-9.*,_-]*$ ]] || die "bad model list in $arg"
       proxy_args+=(--models "$v") ;;
+    block-types=*)
+      v="${arg#*=}"; [[ "$v" == log || "$v" == enforce ]] || die "bad value in $arg"
+      proxy_args+=(--block-types "$v") ;;
     *) die "unknown argument: $arg" ;;
   esac
 done
@@ -309,8 +331,11 @@ cleanup() {
   # has run, everything under $jail is its uid's: read it as that uid, never as root, or a swapped-in
   # symlink would make root copy out a file Firecracker's uid can't read.
   # Only after a VM ran: an early failure must not overwrite the run's copy with nothing.
-  if [[ $started == 1 ]]; then
-    as_fc cat -- "$jail/scratch.ext4" 2>/dev/null \
+  # A regular file and at most the size Firecracker could write (RLIMIT_FSIZE): a FIFO there would hold this
+  # trap forever, and a symlink to the chroot's /dev/urandom would fill OWNER's disk. Firecracker's seccomp
+  # filter has no rename, symlink or mknod, so this is the backstop for a VMM that got past it.
+  if [[ $started == 1 ]] && as_fc test -f "$jail/scratch.ext4" -a ! -L "$jail/scratch.ext4" 2>/dev/null; then
+    as_fc head -c "${FSIZE_MAX:-0}" -- "$jail/scratch.ext4" 2>/dev/null \
       | as_owner sh -c 'dd of="$1.new" bs=64K iflag=fullblock conv=sparse status=none && mv -f -- "$1.new" "$1"' sh "$RUNDIR/scratch.ext4" || true
   fi
   ip netns del "$ns" 2>/dev/null || true
@@ -411,6 +436,9 @@ fi
 # through a pipe from a relay reading this wrapper's stdin as OWNER (the owner's terminal, raw, or
 # /dev/null when headless), and its stderr is a file in the run directory, written as OWNER. The shell
 # closes its copy of the pipe once Firecracker holds it, so the relay's exit is EOF for the serial console.
+# Firecracker's stderr ends up on OWNER's disk, and a guest can make the VMM log: keep the first FC_LOG_MAX
+# bytes and read the rest to nowhere (the VMM must never block or die on a full or closed stderr).
+FC_LOG_MAX=$(( 16 * 1024 * 1024 ))
 started=1
 exec {fc_in}< <(as_owner cat)
 relay=$!
@@ -418,7 +446,7 @@ relay=$!
   --chroot-base-dir "$BASE" --new-pid-ns --netns "/run/netns/$ns" "${cg[@]}" --resource-limit no-file=1024 \
   --resource-limit "fsize=$FSIZE_MAX" \
   -- --no-api --config-file vm.json --seccomp-filter seccomp-filter.bpf --level Error <&"$fc_in" \
-  2> >(as_owner sh -c 'cat >> "$1"' sh "$RUNDIR/firecracker.log") &
+  2> >(as_owner sh -c 'head -c "$2" >> "$1"; cat > /dev/null' sh "$RUNDIR/firecracker.log" "$FC_LOG_MAX") &
 fc=$!
 exec {fc_in}<&-
 rc=0; wait "$fc" || rc=$?

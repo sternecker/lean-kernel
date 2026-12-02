@@ -18,6 +18,9 @@ CASES = [
     # B2: DECRQCRA (screen read-back), erase saved lines, and RIS are dropped; ordinary erase still passes
     (f"a{E}[1;1;1;1;1;1*yb", "ab"),
     (f"a{E}[3Jb{E}[?3Jc{E}[2Jd{E}[Je", f"ab{E}[?3J".replace(f"{E}[?3J","")+"c"+f"{E}[2Jd{E}[Je"),
+    # erase saved lines is matched as a number: leading zeros, a later parameter and a sub-parameter are 3 too
+    (f"a{E}[03Jb{E}[003Jc{E}[?03Jd{E}[0;3Je{E}[3:0Jf{E}[2;03Jg", "abcdefg"),
+    (f"{E}[0J{E}[1J{E}[02J{E}[?2J{E}[30J{E}[13J", f"{E}[0J{E}[1J{E}[02J{E}[?2J{E}[30J{E}[13J"),
     (f"a{E}cb", "ab"),
     ("a\x00b\x0ec\x7fd\x9be\x1af", "abcdef"),
     (f"{E}[1;38;2;10;20;30mX{E}[0m", f"{E}[1;38;2;10;20;30mX{E}[0m"),
@@ -38,7 +41,20 @@ CASES = [
     # window ops: title reports, moves, resizes and title push/pop dropped; size reports kept
     (f"{E}[21t{E}[20t{E}[3;0;0t{E}[8;999;999t{E}[18t{E}[22;0t{E}[23;0t{E}[>2t", f"{E}[18t"),
     # private modes: VT52 (?2) and 132 columns (?3) dropped in any position; other modes kept
-    (f"{E}[?2l{E}[?3h{E}[?1;3l{E}[?2;25h{E}[?1h{E}[?25l{E}[?1049h{E}[4h{E}[2h", f"{E}[?1h{E}[?25l{E}[?1049h{E}[4h{E}[2h"),
+    (f"{E}[?2l{E}[?3h{E}[?1;3l{E}[?2;25h{E}[?1h{E}[?25l{E}[?1049h", f"{E}[?1h{E}[?25l{E}[?1049h"),
+    # ANSI modes: insert (4) and newline (20) pass; keyboard lock (2), local echo (12) and anything else don't,
+    # alone or next to an allowed one, set or reset
+    (f"{E}[4h{E}[4l{E}[20h{E}[20l{E}[4;20h", f"{E}[4h{E}[4l{E}[20h{E}[20l{E}[4;20h"),
+    (f"a{E}[2hb{E}[12lc{E}[12hd{E}[4;2he{E}[hf{E}[02hg{E}[3lh", "abcdefgh"),
+    # locking shifts dropped (with ESC * 0 they leave the shell in the line-drawing set); the designation
+    # itself and the single shifts (one character only) pass
+    (f"a{E}nb{E}oc{E}|d{E}}}e{E}~f", "abcdef"),
+    (f"{E}*0{E}N{E}O", f"{E}*0{E}N{E}O"),
+    # 8-bit controls: S8C1T and DECSCL dropped, S7C1T and soft reset (CSI ! p) kept
+    (f"a{E} Gb{E}[62;2\"pc{E}[61\"pd", "abcd"),
+    (f"{E} F{E}[!p", f"{E} F{E}[!p"),
+    # DECSNLS / DECSCPP (lines per screen, columns per page) dropped; DECSTBM-like finals with no intermediate pass
+    (f"a{E}[50*|b{E}[132$|c", "abc"),
     (f"{E}[5i{E}[?4i", ""),
     # an OSC cut short by another ESC is dropped, and the new sequence is parsed
     (f"{E}]2;x{E}]52;c;Zm9v\x07ok", "ok"),
