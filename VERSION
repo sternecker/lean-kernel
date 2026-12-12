@@ -17,9 +17,10 @@ KERNEL_SHA256=5101aecb9198c8153f6915b5f5186333b8e5f01b7f19ae465f39c14dc3a0a54c
 # from kernel.org (gpg --fingerprint autosigner@kernel.org shows it). If kernel.org replaces the key, compare
 # the new fingerprint with a second source before changing this line.
 KERNEL_SIGNING_KEY=B8868C80BA62A1FFFAF5FDA9632D3A06589DA6B1
-FIRECRACKER_VERSION=v1.17.0
-FIRECRACKER_SHA256=06094a1108ae9e82aa4c23a775aa92758f53f1175d422270d9d6162cb9ade558
-# v1.17.0: published 2026-09-10T14:19:40Z, tag commit 95f868c8e345b1cc8faccd1a3c910b4989dc3f58, pinned 2026-11-08 (hash confirmed via centos10;
+FIRECRACKER_VERSION=v1.18.0
+FIRECRACKER_SHA256=1ac8eec866dd5eea14efecf6323e22b23eea24054545338a5b34bc5bca6623cd
+# v1.18.0: published 2026-11-09T14:08:01Z, tag commit eaf83bb718a559d324613d566eaf776b31a62340, pinned 2026-12-12 (hash from the release's own
+# .sha256.txt, the same value the vmware branch pinned on 2026-11-23; not confirmed from a second machine: no --via;
 # scripts/fetch-firecracker.sh --pin prints these lines. Firecracker ships unsigned: the pin is the anchor, see HOWTO §8)
 # Claude Code in the agent image, pinned: jail-exec's syscall allowlist was traced against this version.
 # Bump: install the new version on the host, scripts/mkrootfs-agent.sh --pin <version> prints both lines,

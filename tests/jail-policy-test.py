@@ -32,6 +32,11 @@ check("fetch-kernel: --pin stops without a verified signature",
       re.search(r'\[\[ "\$sig" == "good signature, key \$KERNEL_SIGNING_KEY" \]\] \|\|\s+die .*?echo "KERNEL_SHA256=\$sum"', fk, re.S) is not None
       and "WARN: the signature was not checked" not in fk)
 check("VERSION: KERNEL_SIGNING_KEY is a full fingerprint", re.search(r"^KERNEL_SIGNING_KEY=[0-9A-F]{40}$", src("VERSION"), re.M) is not None)
+# Firecracker's filter: the io_uring and Nitro enclave rules are removed, and an NE_* rule that survives stops the build.
+sf = src("scripts/seccomp-filter.sh")
+check("seccomp-filter: io_uring and Nitro enclave rules removed, kill_process",
+      'startswith("io_uring_")' in sf and '"enclave" not in r.get("comment", "").lower()' in sf and 'f["default_action"] = "kill_process"' in sf)
+check("seccomp-filter: a surviving NE_* rule is fatal", re.search(r'if left:\s+sys\.exit\(', sf) is not None)
 # The jailer puts Firecracker in its own PID namespace.
 check("jailer: --new-pid-ns", re.search(r'"\$LIB/jailer".*--new-pid-ns', jail, re.S) is not None)
 # Every directory on the token's resolved path must be unwritable by others (or sticky), not only its parent,
