@@ -7,10 +7,12 @@ and the optional tap device. Commands assume you are in the repo root.
 
 Working on the development host:
 - The kernel (`linux-6.18.67`, pinned and sha256-verified) configures, builds and passes `make check` and
-  `make test` in the default profile (`out/`); `agent-test` passes with Claude Code 2.1.330 (run with `JAIL=0`;
+  `make test` in the default profile (`out/`); `agent-test` passes with Claude Code 2.1.346 (run with `JAIL=0`;
   rerun it jailed after `sudo scripts/jail-setup.sh`). The vsock-only profile (`out-vsock/`, `scripts/all.sh --vsock`)
   was last run on 6.18.60 and has not been redone on 6.18.67. The syscall allowlist was traced against Claude Code
-  2.1.316 and has not been retraced for 2.1.330 (6c).
+  2.1.316 and has not been retraced for 2.1.330 or 2.1.346 (6c). For 2.1.346 the request side was checked without
+  a live session: against a local server, one tool turn sent the same fields, headers, betas and tool list as
+  2.1.330, and the proxy's header and body policy passed it with no unlisted block type.
 - The agent VM (9.5) runs Claude Code jailed: Firecracker under the jailer with a uid per run, the API proxy as
   `lean-proxy`, the credential outside the VM. `make agent-test` passes 32 checks (one of them records a known gap: in-process JIT works).
 

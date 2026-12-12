@@ -25,8 +25,8 @@ FIRECRACKER_SHA256=1ac8eec866dd5eea14efecf6323e22b23eea24054545338a5b34bc5bca662
 # Claude Code in the agent image, pinned: jail-exec's syscall allowlist was traced against this version.
 # Bump: install the new version on the host, scripts/mkrootfs-agent.sh --pin <version> prints both lines,
 # then redo the trace (HOWTO 6c) before trusting the allowlist with it.
-CLAUDE_CODE_VERSION=2.1.330
-CLAUDE_CODE_SHA256=f390eaa0814e6a1bff74cbb47acb74cb9c89d30ced809fe0af5af00c7bfe8ebb
+CLAUDE_CODE_VERSION=2.1.346
+CLAUDE_CODE_SHA256=b76dfbed1b73751a5485bb8d44ea15325854909ac82010a77143b6210c220d06
 # Where the native installer (claude.ai/install.sh) gets releases: <URL>/<version>/linux-x64/claude, with
 # <URL>/<version>/manifest.json carrying each platform's sha256. mkrootfs-agent.sh downloads the pinned version
 # from here when neither the host install nor work/claude-code/ has it, and accepts it only if it matches the pin.
