@@ -19,8 +19,8 @@ SECURITY.md              how to report a vulnerability, what is in scope, what g
 LICENSE                  Apache-2.0 (this project's own source)
 THIRD-PARTY.md           licenses of the components the build fetches and the image bundles
 HOWTO.md                 the procedure; NOTES.md the reasoning
-patches/                 kernel patches applied on top of the pinned tarball (currently one, a Kconfig
-                         fix not yet in 6.18.x); README.md there lists each with its upstream status
+patches/                 kernel patches applied on top of the pinned tarball (currently none);
+                         README.md there lists each with its upstream status
 configs/
   base-firecracker-x86_64-6.18.config   Firecracker's reference microvm config (upstream, unmodified)
   lean.fragment          the cuts and the gcc-safe hardening, applied on top of base
