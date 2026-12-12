@@ -594,6 +594,94 @@ status is otherwise not passed on (a VMM killed by its seccomp filter shows only
 Not yet:
 - No project workspace: the agent gets an empty home (or a kept one), not a copy of your repo.
 
+### 9.6 Qwen in the VM: a local model, no network
+
+A second agent VM, for running an open-weight model with nothing leaving the machine. Both halves are inside one
+guest:
+
+- **The model server**: llama.cpp's `llama-server` with the pinned Qwen model (`VERSION`: Qwen3 4B, 4-bit, about
+  2.5 GB), listening on the guest's `127.0.0.1:8080`. It runs as `nobody` under `jail-exec`: it may bind TCP 8080
+  and nothing else, write nowhere, and (`--mdwe`) not make memory executable.
+- **The agent**: Qwen Code on Node.js, as the agent uid under `jail-exec`, exactly as Claude Code is in 9.5: `/home/agent`
+  and `/tmp` writable and `noexec`, TCP connect to port 8080 only, the same seccomp allowlist, `/bin/bash` the
+  W^X tool shell.
+
+```sh
+make qwen-rootfs                 # fetch + verify the four inputs (several GB), build llama-server, build the images
+JAIL=0 make qwen                 # interactive: a shell in the VM; run `qwen`
+JAIL=0 TASK='...' make qwen      # headless; output here and in out/runs/<id>/agent.log
+```
+
+**What is different from 9.5.** There is no vsock, no network device, no host proxy and no credential: the VM's
+only connections to the host are the serial console (through `console-filter.py`, or stripped of control characters
+in headless mode) and four drives (root and model read-only, the home, the task). So the things 9.5's proxy is
+there for (keeping the token out of the guest, refusing requests that make a server fetch something, budgets) have
+nothing to act on here. What an agent taken over by a prompt injection can do is bounded by the guest: use its CPUs
+until `TIMEOUT`, fill its own home drive, and print to the console.
+
+**`JAIL=0` is required.** `supermax-agent-jail` starts a proxy with every VM and this VM has none, so the wrapper does
+not run it yet. Firecracker therefore runs as you, under the tightened seccomp filter but without the jailer's
+chroot, its own uid, network namespace or cgroup. A guest that broke out of KVM and past that filter would be you
+on the host. `run-qwen.sh` refuses to start without `JAIL=0`, so this is a choice and not a default.
+
+**The inputs** (`scripts/fetch-qwen.sh`; `--pin` prints the hash lines for the versions named in `VERSION`):
+
+| Input | Checked against at pin time | Pin |
+|---|---|---|
+| Node.js, `linux-x64` tarball | `SHASUMS256.txt.asc` under a good signature by `NODE_SIGNING_KEY` (a keyring of its own in `work/qwen/gnupg`) | `NODE_SHA256` |
+| Qwen Code, npm tarball | the registry's `integrity` value (same origin) | `QWEN_CODE_SHA512` |
+| llama.cpp, built from source | the tag's commit as GitHub lists it; git checks every object against the commit id | `LLAMA_CPP_COMMIT` |
+| the model, one GGUF file | the sha256 Hugging Face lists for that file at `QWEN_MODEL_REV` (same origin) | `QWEN_MODEL_SHA256` |
+
+Only Node's list is signed. For the other three the pin is the anchor, as for Firecracker: what was fetched on
+the day of the pin is what every later build must reproduce. Qwen Code's tarball is one bundle with no
+dependencies, so `npm` never runs and nothing is installed from the network; only the `node` binary is taken from
+Node's tarball. llama.cpp is built for a fixed instruction set (AVX2, FMA, F16C, BMI2), without libcurl and without
+OpenSSL.
+
+**The model.** Qwen3 4B makes tool calls through llama.cpp's chat template (`--jinja`). Qwen2.5-Coder-7B-Instruct
+was tried first and did not: it wrote the call out as text, so the agent never ran anything. A larger Qwen3 is a
+change of the four `QWEN_MODEL_*` lines and of `QWEN_MEM_MB`; it will be slower in proportion.
+
+**Speed.** The model answers from the VM's CPUs (Firecracker has no GPU to pass through). It is slow, and the reason is
+the length of Qwen Code's prompt, not the VM. Measured on the development host (i9-8950HK, 6 vCPUs, 5 model threads,
+the CPU at its thermal limit throughout):
+
+- A short prompt in the guest: 48 tokens/s reading, 11.8 tokens/s writing, the same as on the host and the same
+  with or without `jail-exec` around the server.
+- Inside a Qwen Code session, where every request carries its instructions and tool descriptions (well over ten
+  thousand tokens): 14 to 16 tokens/s reading and 1.7 to 2.0 tokens/s writing. The host alone shows the same fall
+  with length (43 tokens/s over the first 2,000 tokens of a prompt, about 12 by the fourteen-thousandth).
+- So a task of a few steps ("write a script, run it, edit it, run it again, grep for a word") took 17 minutes, and a
+  one-step task 16 to 19. The first request of a session times out in the client after about five minutes while the
+  server is still reading the prompt; Qwen Code retries, the server has kept what it read, and the session goes on.
+  It prints one `Retrying provider attempt ... ETIMEDOUT` line when that happens.
+
+After a headless run `run-qwen.sh` prints the server's own timing lines, per request.
+
+**Sizing knobs** (`scripts/run-qwen.sh`): `QWEN_VCPUS` (default: half the host's CPUs, at most 8), `QWEN_MEM_MB`
+(8192), `QWEN_CTX` (32768 tokens), `TIMEOUT` (3600 s, headless), `QWEN_APPROVAL` (`yolo`: every tool call runs,
+which is what the VM is for). The model server gets one thread fewer than the vCPUs: its threads work in step, and
+with a thread on every vCPU the agent's own process stalled them (0.7 tokens/s instead of 11 in a test).
+
+**Syscalls.** `jail-exec`'s allowlist was traced for Claude Code, not for Node or llama.cpp. One traced session
+(2026-12-12: the multi-step task above, Qwen Code 0.29.10 on Node v26.15.0, llama.cpp v1.1.1) needed no change to it:
+the agent made 97 distinct syscalls and the server 58, all allowed or handled by the `clone`/`clone3`/`socket`
+rules, except `io_uring_setup` (Node probes for io_uring nine times; refused, and this kernel has no io_uring in
+any case) and `clone3` (refused by design, once per program). Expect those two under "refused by jail-exec" after
+every run. One task is not every code path: a refusal of another syscall number means the trace needs redoing.
+To redo the trace: `STRACE=1 make qwen-rootfs && JAIL=0 QWEN_STRACE=1 TASK='...' make qwen`, then
+`make qwen-rootfs` again without strace.
+
+Not yet:
+- No jailed mode (above).
+- No self-test target: `make agent-test` checks the walls of the 9.5 image, and the Qwen image uses the same
+  `jail-exec`, tool shell and mount options, but nothing checks them from inside this image.
+- Qwen Code's own settings are not locked down the way 9.5 locks Claude Code's managed settings: the system
+  settings file turns off telemetry, usage statistics and update checks, which could only fail anyway, and the
+  agent can write its own `~/.qwen/settings.json`. Nothing kernel-enforced depends on it.
+- Qwen Code reports that ripgrep is missing and falls back to its built-in search.
+
 ## Troubleshooting
 
 - `make config` fails before verification with a `flex: not found` or `bison` error: step 1.

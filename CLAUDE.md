@@ -20,6 +20,8 @@ make syscalls                # syscalls present / compiled out in out/vmlinux (s
 make rootfs test             # boot the probe guest headless (needs KVM + Firecracker)
 make agent-rootfs agent-test # build the agent image and check its hardening from inside (no tokens)
 make agent                   # Claude Code in the VM; TASK='...' make agent for headless
+make qwen-rootfs             # the Qwen VM images (fetches and verifies Node.js, Qwen Code, llama.cpp and the model: several GB)
+JAIL=0 make qwen             # Qwen Code + a local Qwen model in the VM, no network and no tokens; TASK='...' for headless
 make version                 # SUPERMAX_VERSION, commit, and every pin
 ```
 
@@ -49,6 +51,7 @@ CI (`.github/workflows/build.yml`) has two jobs: `kernel` (`make fetch config bu
 **Agent VM (layers, outside in).**
 - Host: `scripts/supermax-agent-jail` (root wrapper, installed to `/usr/local/sbin` by `sudo scripts/jail-setup.sh` along with users, sudoers rule, config and the Firecracker seccomp filter from `seccomp-filter.sh`) runs Firecracker under the jailer with a uid per run, and `scripts/api-proxy.py` as user `supermax-proxy`. The proxy holds the OAuth token, allowlists API paths/headers/body fields, denylists betas and anything that makes the API fetch content (server tools, MCP, URL/file sources), rejects duplicate JSON keys, re-encodes the checked body, and enforces budgets. `scripts/console-filter.py` sits between the guest serial console and the user's terminal.
 - Guest image (`scripts/mkrootfs-agent.sh`, which also contains the guest init): read-only root, `noexec` writable mounts, pinned Claude Code, socat bridging to vsock. `guest/jail-exec.c` drops to the agent uid, sets no_new_privs, Landlock and a seccomp allowlist (traced against the pinned Claude Code version), then execs. `guest/tool-shell.c` is installed as `/bin/bash`: PR_SET_MDWE + a seccomp backstop, then the real bash. `guest/agent-selftest.sh` checks this from inside (`make agent-test`), including known gaps asserted as gaps.
+- Qwen VM (`scripts/fetch-qwen.sh`, `mkrootfs-qwen.sh`, `run-qwen.sh`; HOWTO 9.6): Qwen Code on Node.js as the agent and llama.cpp's `llama-server` with the pinned Qwen model, each in its own `jail-exec` jail inside one guest. No vsock, no network device, no proxy, no credential. It runs with `JAIL=0` only: `supermax-agent-jail` does not start it yet.
 - `run-agent.sh` writes one `out/runs/<id>/` per run; `vm/vm.json.in` is the Firecracker config template.
 
 ## Rules for changing things (from docs/GIT-WORKFLOW.md)
@@ -57,7 +60,7 @@ CI (`.github/workflows/build.yml`) has two jobs: `kernel` (`make fetch config bu
 - BPF filters in `guest/jail-exec.c` / `guest/tool-shell.c`: hand-count jump offsets or simulate the filter — a wrong offset once passed every test.
 - Never add a syscall to an allowlist or loosen a denylist without a stated reason and a trace (`AGENT_STRACE=1`) or test. Every new proxy field/header decision or console-filter sequence class gets a test.
 - Adding a line to `configs/checker-accepted.txt` is a security decision: its own commit, with a reason. Don't disable a check to get green.
-- Pin bumps in `VERSION` are single-purpose commits; produce hashes with `scripts/fetch-kernel.sh --pin`, `scripts/fetch-firecracker.sh --pin <v> --via <host>`, `scripts/mkrootfs-agent.sh --pin <v>` — never paste an unverified hash. A Claude Code bump requires a new syscall trace and a review of the proxy's field allowlist (HOWTO §6c, §9.5).
+- Pin bumps in `VERSION` are single-purpose commits; produce hashes with `scripts/fetch-kernel.sh --pin`, `scripts/fetch-firecracker.sh --pin <v> --via <host>`, `scripts/mkrootfs-agent.sh --pin <v>`, `scripts/fetch-qwen.sh --pin` — never paste an unverified hash. A Claude Code bump requires a new syscall trace and a review of the proxy's field allowlist (HOWTO §6c, §9.5).
 - Patches in `patches/` must be upstream fixes with the standard header (see `patches/README.md`); delete one when `make fetch` stops applying it.
 - After changing `supermax-agent-jail` or `jail-setup.sh`, the installed copy is separate: rerun `sudo scripts/jail-setup.sh`.
 - `VERSION`'s `SUPERMAX_VERSION`: bump MINOR when a security boundary changes, PATCH for fixes and docs.

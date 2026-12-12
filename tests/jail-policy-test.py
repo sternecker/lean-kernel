@@ -37,6 +37,33 @@ sf = src("scripts/seccomp-filter.sh")
 check("seccomp-filter: io_uring and Nitro enclave rules removed, kill_process",
       'startswith("io_uring_")' in sf and '"enclave" not in r.get("comment", "").lower()' in sf and 'f["default_action"] = "kill_process"' in sf)
 check("seccomp-filter: a surviving NE_* rule is fatal", re.search(r'if left:\s+sys\.exit\(', sf) is not None)
+# The Qwen VM: nothing leaves the guest, both programs run jailed, and every input is checked against its pin.
+qroot, qrun, qfetch = (src(f"scripts/{n}") for n in ("mkrootfs-qwen.sh", "run-qwen.sh", "fetch-qwen.sh"))
+check("qwen: the VM has no vsock device", 'del c["vsock"]' in qrun and "network-interfaces" not in qrun)
+check("qwen: unjailed Firecracker has to be asked for", re.search(r'\[\[ "\$\{JAIL:-1\}" == 0 \]\] \|\| die', qrun) is not None)
+check("qwen: Firecracker runs under the tightened seccomp filter", '--seccomp-filter "$OUT/seccomp-filter.bpf"' in qrun)
+check("qwen: root and model drives are read-only",
+      'c["drives"][0]["is_read_only"] = True' in qrun and re.search(r'"drive_id": "model".*?"is_read_only": True', qrun, re.S) is not None)
+check("qwen: guest output shown on the terminal is sanitized or filtered",
+      all("| sanitize" in l for l in qrun.splitlines() if re.search(r'echo "\$(timing|denials)"', l)) and "console-filter.py" in qrun
+      and "sed '1d; s/^| //' | sanitize" in qrun)
+check("qwen: the model server is jailed: bind 8080 only, no writes, MDWE, as nobody",
+      re.search(r'/bin/jail-exec --bind 8080 --mdwe --nproc \d+ 65534 /usr/local/bin/llama-server', qroot) is not None
+      and "--host 127.0.0.1" in qroot and "--no-webui" in qroot)
+check("qwen: the agent is jailed: home and /tmp writable, connect 8080 only",
+      'JAIL="/bin/agent-cgroup /bin/jail-exec --rw /home/agent --rw /tmp --connect 8080 $AGENT_UID"' in qroot)
+check("qwen: the agent's environment is built from nothing", "set -- env -i PATH=" in qroot)
+check("qwen: model drive mounted read-only and noexec", "mount -t ext4 -o ro,nosuid,nodev,noexec /dev/vdd /model" in qroot)
+check("qwen: the image build verifies the pins first, and never runs npm", '"$ROOT/scripts/fetch-qwen.sh"' in qroot
+      and not re.search(r"^\s*(npm|npx)\s", qroot + qfetch, re.M))
+check("qwen: every input is accepted only against its pin",
+      'sha256 "$NODE_SHA256"' in qfetch and 'sha512 "$QWEN_CODE_SHA512"' in qfetch and 'sha256 "$QWEN_MODEL_SHA256"' in qfetch
+      and '[[ "$(git -C "$llama" rev-parse HEAD)" == "$LLAMA_CPP_COMMIT" ]] || die' in qfetch)
+check("qwen: Node's checksum list must carry a good signature by the pinned key",
+      '"$node_name" "$NODE_SIGNING_KEY")' in qfetch and 'good signature, key $NODE_SIGNING_KEY' in qfetch)
+check("VERSION: the Qwen VM pins are complete",
+      all(re.search(p, src("VERSION"), re.M) for p in (r"^NODE_SHA256=[0-9a-f]{64}$", r"^NODE_SIGNING_KEY=[0-9A-F]{40}$",
+          r"^QWEN_CODE_SHA512=[A-Za-z0-9+/]{86}==$", r"^LLAMA_CPP_COMMIT=[0-9a-f]{40}$", r"^QWEN_MODEL_REV=[0-9a-f]{40}$", r"^QWEN_MODEL_SHA256=[0-9a-f]{64}$")))
 # The jailer puts Firecracker in its own PID namespace.
 check("jailer: --new-pid-ns", re.search(r'"\$LIB/jailer".*--new-pid-ns', jail, re.S) is not None)
 # Every directory on the token's resolved path must be unwritable by others (or sticky), not only its parent,

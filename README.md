@@ -46,6 +46,9 @@ scripts/
   net-tap.sh             optional host tap for guest networking (needs sudo)
   mkrootfs-agent.sh      the agent image: pinned Claude Code, bash, socat, jail-exec, and the guest init
   run-agent.sh           boot the agent VM (interactive, headless or self-test), one out/runs/<id>/ per run
+  fetch-qwen.sh          the Qwen VM's four pinned inputs (Node.js, Qwen Code, llama.cpp, the model): fetch, verify, build llama-server
+  mkrootfs-qwen.sh       the Qwen VM images: Qwen Code and llama-server with the model, both in the guest, and the guest init
+  run-qwen.sh            boot the Qwen VM (interactive or headless): no network, no vsock, no proxy, no tokens
   console-filter.py      interactive console: passes the sequences the TUI needs, drops clipboard/OSC/DCS and the rest
   api-proxy.py           host-side API proxy: holds the credential, allowlists paths/headers/bodies, denylists dangerous betas, budgets
   supermax-agent-jail        root wrapper: Firecracker under the jailer (uid per run), the proxy as supermax-proxy

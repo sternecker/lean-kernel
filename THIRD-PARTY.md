@@ -50,6 +50,23 @@ and a source offer, and, for Claude Code, Anthropic's own terms on redistributio
 glibc is pulled in as the shared libraries of the binaries above (via `ldd` in
 `copy_libs`); exact versions follow the build host's distribution packages.
 
+## Bundled into the Qwen VM images
+
+`scripts/mkrootfs-qwen.sh` builds `out/rootfs-qwen.ext4` and `out/qwen-model.ext4` (both gitignored) from the
+host's BusyBox, Bash and glibc as above (no socat, no Claude Code) and from what `scripts/fetch-qwen.sh`
+downloads into `work/qwen/`. None of it is redistributed by this repository. If you distribute the built
+images, each license below applies to you, and the model's license to the model drive.
+
+| Component | Version | Upstream | License |
+|-----------|---------|----------|---------|
+| Node.js (the `node` binary only) | `NODE_VERSION` in `VERSION` | https://nodejs.org/ | MIT, with bundled components under their own licenses (V8: BSD-3-Clause; OpenSSL: Apache-2.0; ICU: Unicode; and others, see Node's LICENSE) |
+| Qwen Code | `QWEN_CODE_VERSION` | https://github.com/QwenLM/qwen-code | Apache-2.0; its bundle carries its dependencies under their own licenses |
+| llama.cpp (`llama-server`, built from source) | `LLAMA_CPP_TAG` / `LLAMA_CPP_COMMIT` | https://github.com/ggml-org/llama.cpp | MIT |
+| └ libstdc++, libgomp, libgcc (shared, from the build host) | host packages | https://gcc.gnu.org/ | GPL-3.0-or-later with the GCC Runtime Library Exception |
+| Qwen3 4B, GGUF, 4-bit (`QWEN_MODEL_FILE`) | `QWEN_MODEL_REV` of `QWEN_MODEL_REPO` | https://huggingface.co/Qwen/Qwen3-4B-GGUF | Apache-2.0 |
+
+The licenses in this table are as each upstream states them; they were not audited file by file.
+
 ## Notes
 
 - Using Linux UAPI headers (`linux/landlock.h`, `linux/seccomp.h`, etc.) in
