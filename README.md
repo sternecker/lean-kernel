@@ -19,8 +19,8 @@ SECURITY.md              how to report a vulnerability, what is in scope, what g
 LICENSE                  Apache-2.0 (this project's own source)
 THIRD-PARTY.md           licenses of the components the build fetches and the image bundles
 HOWTO.md                 the procedure; NOTES.md the reasoning
-patches/                 kernel patches applied on top of the pinned tarball (currently one, a Kconfig
-                         fix not yet in 6.18.x); README.md there lists each with its upstream status
+patches/                 kernel patches applied on top of the pinned tarball (currently none);
+                         README.md there lists each with its upstream status
 configs/
   base-firecracker-x86_64-6.18.config   Firecracker's reference microvm config (upstream, unmodified)
   lean.fragment          the cuts and the gcc-safe hardening, applied on top of base
@@ -56,6 +56,7 @@ tests/probe.c            in-guest probe: tries every cut as root, as a user, and
 tests/console-filter-test.py  console-filter.py cases, split-read and fuzz checks
 tests/api-proxy-test.py  api-proxy.py header, beta and body policy cases
 tests/seccomp-test.py    the seccomp filter in api-proxy.py and console-filter.py
+tests/signed-sums-test.py  scripts/signed-sums.py: the kernel.org hash comes from the signed text, a bad signature is fatal
 tests/tool-shell-test.py   the seccomp filter in guest/tool-shell.c, alone (built without MDWE; probe in tests/tool-shell-probe.c)
 guest/jail-exec.c        in-guest launcher: drop to the agent uid, no_new_privs, Landlock, seccomp allowlist, exec
 guest/jit-probe.c        posture probe: can this process get writable+executable memory (anonymous, or a private file mapping)

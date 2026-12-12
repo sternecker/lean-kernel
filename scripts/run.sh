@@ -13,7 +13,7 @@ sed -e "s|@KERNEL@|$OUT/bzImage|" -e "s|@ROOTFS@|$OUT/rootfs.ext4|" -e "s|@VSOCK
 if [[ "${NET:-0}" == "1" ]]; then
   grep -q "^# CONFIG_VIRTIO_NET is not set" "$OUT/.config" 2>/dev/null \
     && die "NET=1 but out/.config is the vsock-only profile (no NIC driver); rebuild without VSOCK_ONLY=1"
-  python3 - "$cfg" <<'EOF'
+  python3 -I - "$cfg" <<'EOF'
 import json,sys
 p=sys.argv[1]; c=json.load(open(p))
 c["network-interfaces"]=[{"iface_id":"eth0","guest_mac":"06:00:AC:10:00:02","host_dev_name":"tap0"}]

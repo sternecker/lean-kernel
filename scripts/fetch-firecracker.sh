@@ -42,10 +42,14 @@ fi
 
 [[ "${1:-}" == "--pin" ]] || die "usage: $0 --check | --pin <version> [--via HOST] [--allow-fresh]"
 v="${2:?usage: $0 --pin <version> [--via HOST] [--allow-fresh]}"; v="v${v#v}"; shift 2
+# The version goes into URLs, a Python snippet and a remote shell command line below: digits and dots only.
+[[ "$v" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "version must look like v1.17.0, not '$v'"
 via=""; allow_fresh=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --via) via="${2:?--via needs a host}"; shift 2 ;;
+    --via) via="${2:?--via needs a host}"; shift 2
+           # An ssh destination, not an option: a leading - would be read by ssh as one (-oProxyCommand=...).
+           [[ "$via" =~ ^[A-Za-z0-9_][A-Za-z0-9_.@:-]*$ ]] || die "--via needs a host name, not '$via'" ;;
     --allow-fresh) allow_fresh=1; shift ;;
     *) die "unknown option $1" ;;
   esac

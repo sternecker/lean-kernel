@@ -6,11 +6,14 @@ and the optional tap device. Commands assume you are in the repo root.
 ## 0. Where things stand (2026-11-23)
 
 Working on the development host:
-- The kernel (`linux-6.18.65`, pinned and sha256-verified) configures, builds and passes `make check` and
-  `make test` in the default profile (`out/`); `agent-test` passes with Claude Code 2.1.330 (run with `JAIL=0`;
+- The kernel (`linux-6.18.67`, pinned and sha256-verified) configures, builds and passes `make check` and
+  `make test` in the default profile (`out/`); `agent-test` passes with Claude Code 2.1.346 (run with `JAIL=0`;
   rerun it jailed after `sudo scripts/jail-setup.sh`). The vsock-only profile (`out-vsock/`, `scripts/all.sh --vsock`)
-  was last run on 6.18.60 and has not been redone on 6.18.65. The syscall allowlist was traced against Claude Code
-  2.1.316 and has not been retraced for 2.1.330 (6c).
+  was last run on 6.18.60 and has not been redone on 6.18.67. The syscall allowlist was retraced with Claude Code
+  2.1.346 on 2026-12-12 (6c; one headless task using Bash, Read, Edit and Write, run with `JAIL=0`) and needed no
+  change: every syscall the agent made is on it, apart from the two refusals 6c lists. The proxy logged no
+  unlisted content block type in that session. Against a local server, one tool turn of 2.1.346 sent the same
+  fields, headers, betas and tool list as 2.1.330.
 - The agent VM (9.5) runs Claude Code jailed: Firecracker under the jailer with a uid per run, the API proxy as
   `lean-proxy`, the credential outside the VM. `make agent-test` passes 32 checks (one of them records a known gap: in-process JIT works).
 
@@ -70,7 +73,7 @@ config: <repo>/out/.config
 
 - `warn ... not present in final config`: the option name doesn't exist in 6.18 (renamed or removed),
   or a dependency is off so Kconfig hides it. With `VSOCK_ONLY=1`, expect this for `CIFS`, `NFS_FS`,
-  `NFSD` and `SMB_SERVER`, which depend on `INET`. Harmless for an `is not set` line; look it up in `work/linux-6.18.65/` with
+  `NFSD` and `SMB_SERVER`, which depend on `INET`. Harmless for an `is not set` line; look it up in `work/linux-6.18.67/` with
   `grep -rn "config NAME" --include=Kconfig*` and fix the fragment so the warning goes away.
 - `FAIL ... wanted off, final config has =y`: a dependency turned the option back on. Find what selects it
   (`make O=out menuconfig`, then `/` search, shows "Selected by"). Either cut the selector too or
@@ -121,7 +124,7 @@ Firecracker starts with `vm/vm.json` (2 vCPUs, 512 MB, vsock CID 3, no network),
 terminal. The init script prints the first test:
 
 ```
-lean-kernel guest: 6.18.65
+lean-kernel guest: 6.18.67
 modules dir present? no
 io_uring: absent
 user ns:  absent
@@ -250,8 +253,11 @@ make agent-rootfs                                                    # rebuild w
 ```
 (Without the jail installed yet, add `JAIL=0`; see 9.5.)
 
-`make agent` prints what the jail refused after each headless run. Expect one `syscall=435` (`clone3`, by design)
-and one `syscall=41` (a `socket()` call from Claude Code, almost certainly netlink, which it doesn't need).
+`make agent` prints what the jail refused after each headless run. With Claude Code 2.1.346 expect `syscall=435`
+(`clone3`, by design, once per process that starts a thread or child: three in the trace) and one `syscall=135`
+(`personality`, once at startup). `personality` is not on the allowlist on purpose: it can turn off address space
+randomisation and make readable memory executable for the caller, and the session runs without it. Earlier
+versions also showed one `syscall=41` (a `socket()` call, almost certainly netlink); 2.1.346 did not.
 
 ## 7. Networking (optional, sudo)
 
@@ -279,9 +285,14 @@ scripts/fetch-kernel.sh --check
 Prints `up to date` or `BEHIND: pinned X, current longterm Y`. When behind:
 
 1. Edit `VERSION`: set `KERNEL_VERSION=<new>`, then run `scripts/fetch-kernel.sh --pin` and copy the
-   `KERNEL_SHA256=` line it prints into `VERSION`. It reports whether the signature on kernel.org's
-   `sha256sums.asc` checked out. That only works if gpg has the kernel.org autosigner key
-   (`gpg --locate-keys autosigner@kernel.org`, once). `make fetch` refuses any tarball that doesn't match the pin.
+   `KERNEL_SHA256=` line it prints into `VERSION`. It prints a hash only when kernel.org's
+   `sha256sums.asc` carries a good signature by `KERNEL_SIGNING_KEY` (the autosigner's fingerprint, in
+   `VERSION`), so it needs gpg with that key (`gpg --locate-keys autosigner@kernel.org`, once): a missing
+   key or no gpg stops `--pin`, since "not verified" is also what a swapped signature looks like.
+   The hash is read from the signed text only (`scripts/signed-sums.py`), and a bad signature, a good one
+   by any other key in your keyring, or a list that is anything but one signed message, stops `--pin` and
+   `make fetch`. A missing key does not stop `make fetch`: the pin is the anchor there, and it refuses any
+   tarball that doesn't match the pin.
 2. `rm -f out/scripts/basic/randstruct.seed` so the new kernel gets a fresh RANDSTRUCT layout (the
    seed otherwise survives every rebuild; see NOTES §5). Then `make fetch config build check` and
    reboot-test with `make run`:
@@ -368,8 +379,12 @@ is fetched server-side), anywhere in the messages, tool results included. That i
 mid-conversation (`tool_definition` blocks). Otherwise a URL with data in its query string would be a way out. The
 body checks are allowlists: top-level fields (`ALLOW_FIELDS`), source types (`ALLOW_SOURCES`: base64, text,
 content), the query string (none, or `beta=true`), and request headers (`FORWARD_HEADERS`; the rest dropped),
-with `anthropic-version` pinned. A field the API adds later is refused, with its name in the DENY line, until
-it's read and added. `anthropic-beta` is instead a **denylist** (`DENY_BETA_PREFIXES`): any beta is forwarded
+with `anthropic-version` pinned and `content-type` set by the proxy. A field the API adds later is refused, with
+its name in the DENY line, until it's read and added. Content block types have a list too (`ALLOW_BLOCKS`), but
+it has not been traced against a live session, so by default (`AGENT_BLOCK_TYPES=log`) a block type not on it
+is forwarded and reported: a `NOTE` line per request, and after the run a `***` line listing every one seen.
+`AGENT_BLOCK_TYPES=enforce` refuses them with a 403. Until it is enforced, a new block type that names something
+to fetch in a field of its own (not a `source`, not a tool) is not refused by anything. `anthropic-beta` is instead a **denylist** (`DENY_BETA_PREFIXES`): any beta is forwarded
 except the server-reaching, server-state and costly families, matched by name stem (ignoring case) so a date bump stays refused.
 A beta only changes what a request *field* means, and the body allowlist already gates every field that could
 carry a fetch, so an unreviewed beta is let through but can do no more than the allowed body permits — which is
@@ -477,6 +492,9 @@ A newer host version is noted and ignored. To bump:
 2. Redo the syscall trace (6c), because the allowlist was traced against the old version.
 3. Recheck the proxy's `ALLOW_FIELDS` (`scripts/api-proxy.py`): a new top-level field shows up as `API Error: 403
    field 'X' not allowed` in Claude Code and a DENY line in `out/agent-proxy.log`. Find what X does before adding it.
+4. Recheck the proxy's `ALLOW_BLOCKS`: run a session that uses the tools you use with `AGENT_BLOCK_TYPES=log` and
+   read the `NOTE` lines and the `***` line after the run. Find what each new block type carries before adding it;
+   then run with `AGENT_BLOCK_TYPES=enforce`.
 5. Recheck `DENY_BETA_PREFIXES`. Betas are a denylist now, so a new *safe* beta needs nothing — it is forwarded.
    What to look for instead is a new *dangerous* family, or an existing allowed field gaining a fetch/server-state
    meaning under a new beta. Read the new version's beta table (the `k("name","value")` calls in the binary's
@@ -594,9 +612,10 @@ Not yet:
   `seccomp-filter-<v>.json` and rebuild with `scripts/seccomp-filter.sh` (the jail: rerun `jail-setup.sh`).
 - `x86/mm: Checked W+X mappings: FAILED, 6 W+X pages found` with `ITS: Mitigation: Aligned branch/return
   thunks` in the guest's dmesg: the ITS thunk pages were left writable+executable, a 6.18 bug with
-  `MODULES=n` that `patches/0001-*` fixes. Seen under a RHEL 10 host kernel, which reports the i9-8950HK as
+  `MODULES=n`, fixed upstream in the pinned kernel (6.18.65 carried it as `patches/0001-*`; 6.18.67 has it).
+  Seen under a RHEL 10 host kernel, which reports the i9-8950HK as
   ITS-affected; the Debian 13 host kernel reports it as not affected, so there the guest never takes that
-  path. A one-shot `CPA detected W^X violation` warning during alternatives patching remains with the patch
+  path. A one-shot `CPA detected W^X violation` warning during alternatives patching remains with the fix
   (mainline has it too) and is harmless: the final W+X check passes.
 
 ## Accepted checker failures
