@@ -91,8 +91,8 @@ fi
 # Extract into a temporary directory, move it into place, then mark it complete, so an interrupted
 # extraction can never pass for a source tree. A tree from before the marker existed is compared
 # against the tarball once instead of being replaced.
-marker="$SRC/.lean-kernel-extracted"
-pmarker="$SRC/.lean-kernel-patched"
+marker="$SRC/.supermax-extracted"
+pmarker="$SRC/.supermax-patched"
 extract() {
   note "extracting"
   local tmp="$WORK/.extract.$$"
@@ -107,7 +107,7 @@ extract() {
 # patches/*.patch, in name order, with GNU patch or (RHEL 10 has no patch package by default) git apply,
 # which works outside a repository. patch_check is a dry run: it fails on a patch that does not apply,
 # including one the tree already carries, so a tree with any other patch set is re-extracted first.
-# .lean-kernel-patched then records PATCHSET (the sha256 of the set, from _env.sh).
+# .supermax-patched then records PATCHSET (the sha256 of the set, from _env.sh).
 if command -v patch >/dev/null 2>&1; then
   patch_check() { patch -p1 -s -N -r - --dry-run -d "$SRC" < "$1" >/dev/null 2>&1; }
   patch_apply() { patch -p1 -s -N -r - --no-backup-if-mismatch -d "$SRC" < "$1"; }

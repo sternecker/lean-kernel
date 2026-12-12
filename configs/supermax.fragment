@@ -1,4 +1,4 @@
-# lean.fragment: applied on top of configs/base-firecracker-x86_64-6.18.config.
+# supermax.fragment: applied on top of configs/base-firecracker-x86_64-6.18.config.
 # Kconfig fragment syntax: "CONFIG_X=y" or "# CONFIG_X is not set".
 # scripts/configure.sh verifies every line below survived dependency resolution.
 #

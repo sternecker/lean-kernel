@@ -28,9 +28,9 @@ cat > "$stage/init" <<'EOF'
 mount -t proc proc /proc
 mount -t sysfs sys /sys
 mount -t devtmpfs dev /dev 2>/dev/null
-hostname lean
+hostname supermax
 echo
-echo "lean-kernel guest: $(uname -r)"
+echo "supermax guest: $(uname -r)"
 echo "modules dir present? $( [ -d /lib/modules ] && echo yes || echo no )"
 echo "io_uring: $( [ -e /proc/sys/kernel/io_uring_disabled ] && echo present || echo absent )"
 # /proc/sys/user/max_user_namespaces exists even with USER_NS=n; actually try to create one.
@@ -62,7 +62,7 @@ reboot -f
 EOF
 fi
 chmod +x "$stage/init"
-echo "lean" > "$stage/etc/hostname"
+echo "supermax" > "$stage/etc/hostname"
 
 mkdir -p "$OUT"
 img="$OUT/rootfs.ext4"
@@ -70,5 +70,5 @@ img="$OUT/rootfs.ext4"
 rm -f "$img"
 # mkfs.ext4 -d copies the staging files' owners. Without fakeroot every file would belong to the
 # build user, and a guest process running as that uid could rewrite /init or busybox on the rw root.
-fakeroot -- sh -c "chown -R 0:0 '$stage' && chmod -R go-w '$stage' && chmod 1777 '$stage/tmp' && /sbin/mkfs.ext4 -q -L lean -d '$stage' '$img' ${size_mb}M"
+fakeroot -- sh -c "chown -R 0:0 '$stage' && chmod -R go-w '$stage' && chmod 1777 '$stage/tmp' && /sbin/mkfs.ext4 -q -L supermax -d '$stage' '$img' ${size_mb}M"
 echo "rootfs: $img (${size_mb} MB)"

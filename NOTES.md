@@ -53,7 +53,7 @@ What actually prevents it, in order of value:
 
 This repo is item 3, done so that item 2 is a build-time fact instead of a runtime setting.
 
-## 3. What each cut in `configs/lean.fragment` buys
+## 3. What each cut in `configs/supermax.fragment` buys
 
 | Cut | Why |
 |---|---|
@@ -207,7 +207,7 @@ The proxy runs in its own jail (own uid, own netns whose only route is upstream,
 DNS, allowlists, method/path/size and rate limits, the audit log, and human approval for irreversible
 actions. The Firecracker process itself gets no network route.
 
-*As built (2026-11-01, HOWTO §9.5), for one upstream (the Anthropic API):* the proxy runs as `lean-proxy`
+*As built (2026-11-01, HOWTO §9.5), for one upstream (the Anthropic API):* the proxy runs as `supermax-proxy`
 with no groups, no capabilities and `no_new_privs`, in the host's network namespace, where nftables lets
 that uid reach only the API's addresses on TCP 443. Root resolves the name, so the proxy needs no DNS. It
 has no seccomp filter of its own, no per-tool tokens (one long-lived subscription token) and no human
@@ -236,6 +236,6 @@ If a VM does get the GPU:
   under Kata).
 - **Cost to this repo:** a GPU guest needs `PCI=y` and an out-of-tree vendor driver, so probably
   `MODULES=y`. That is a separate kernel profile for the inference VM, not a change to
-  `lean.fragment`.
+  `supermax.fragment`.
 
 Architecture diagram: `docs/architecture.html`.

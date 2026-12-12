@@ -5,7 +5,7 @@
 #   make agent                         interactive: a bash shell on this terminal, run `claude`
 #   TASK='...' make agent              headless: `claude -p "$TASK"`, output here and in out/agent.log
 #     TOOLS='Bash Read'                tools allowed without asking in headless mode (default: Bash)
-#   TOKEN_FILE=...                     default ~/.config/lean-kernel/oauth-token (chmod 600), from `claude setup-token`
+#   TOKEN_FILE=...                     default ~/.config/supermax/oauth-token (chmod 600), from `claude setup-token`
 #   AGENT_MAX_REQUESTS=500 AGENT_MAX_INPUT_TOKENS=50000000 AGENT_MAX_OUTPUT_TOKENS=1000000 AGENT_RPM=60
 #                                      per-session proxy budget (0 = unlimited); AGENT_MODELS='claude-sonnet-*,...'
 #                                      limits models. Usage and totals: out/agent-proxy.log
@@ -27,12 +27,12 @@
 #
 # The token stays in the proxy process. The guest gets a placeholder; Firecracker runs without it in its env.
 # Jailed (sudo scripts/jail-setup.sh once): Firecracker runs as a uid of its own per run in a chroot, an empty network
-# namespace and its own cgroup; the proxy as lean-proxy. TOKEN_FILE then comes from /etc/lean-agent.conf.
+# namespace and its own cgroup; the proxy as supermax-proxy. TOKEN_FILE then comes from /etc/supermax-agent.conf.
 source "$(dirname "$0")/_env.sh"
 
 AGENT_UID="${AGENT_UID:-10000}"
-TOKEN_FILE="${TOKEN_FILE:-$HOME/.config/lean-kernel/oauth-token}"
-WRAPPER=/usr/local/sbin/lean-agent-jail
+TOKEN_FILE="${TOKEN_FILE:-$HOME/.config/supermax/oauth-token}"
+WRAPPER=/usr/local/sbin/supermax-agent-jail
 KEEP_RUNS=20
 # Fails closed: a missing wrapper stops the run instead of quietly running Firecracker and the proxy
 # as you, with your files and your network.
@@ -64,7 +64,7 @@ block_types="${AGENT_BLOCK_TYPES:-log}"
 [[ -f "$TOKEN_FILE" ]] || die "no token at $TOKEN_FILE. Run: claude setup-token, then save the token there with chmod 600 (or set TOKEN_FILE)"
 
 # This run's directory. The id ends in this script's pid, which is how pruning tells a live run from
-# a finished one; lean-agent-jail accepts only this exact shape.
+# a finished one; supermax-agent-jail accepts only this exact shape.
 run_id="agent-$(date +%Y%m%d-%H%M%S)-$$"
 RUN="$OUT/runs/$run_id"
 mkdir -p "$OUT/runs"
@@ -194,7 +194,7 @@ mode=interactive; [[ -n "${TASK:-}" ]] && mode=headless
 rows=40 cols=120
 if [[ -t 0 ]]; then read -r rows cols < <(stty size) || true; fi
 # Unix socket paths are limited to 107 bytes; Firecracker adds _8080 to this one.
-(( ${#vsock} + 5 <= 107 )) || die "socket path ${vsock}_8080 is too long for a Unix socket; use a shorter LEAN_OUT"
+(( ${#vsock} + 5 <= 107 )) || die "socket path ${vsock}_8080 is too long for a Unix socket; use a shorter SUPERMAX_OUT"
 cfg="$RUN/vm-agent.json"
 sed -e "s|@KERNEL@|$OUT/bzImage|" -e "s|@ROOTFS@|$OUT/rootfs-agent.ext4|" -e "s|@VSOCK@|$vsock|" \
     "$ROOT/vm/vm.json.in" > "$cfg"
@@ -232,7 +232,7 @@ budget=(max-requests="${AGENT_MAX_REQUESTS:-500}" max-input-tokens="${AGENT_MAX_
         max-output-tokens="${AGENT_MAX_OUTPUT_TOKENS:-1000000}" rpm="${AGENT_RPM:-60}" models="${AGENT_MODELS:-}"
         block-types="$block_types")
 if [[ $jailed == 1 ]]; then
-  # Same VM, with paths as Firecracker sees them inside the chroot lean-agent-jail builds.
+  # Same VM, with paths as Firecracker sees them inside the chroot supermax-agent-jail builds.
   python3 -I - "$cfg" "$RUN/vm-jail.json" <<'EOF'
 import json, sys
 c = json.load(open(sys.argv[1]))
@@ -244,7 +244,7 @@ c["vsock"]["uds_path"] = "v.sock"
 json.dump(c, open(sys.argv[2], "w"), indent=2)
 EOF
   launch=(sudo -n "$WRAPPER" run="$run_id" "${budget[@]}")
-  where="jailed: Firecracker as a per-run uid, proxy as lean-proxy"
+  where="jailed: Firecracker as a per-run uid, proxy as supermax-proxy"
 else
   python3 -I "$ROOT/scripts/api-proxy.py" --listen "${vsock}_8080" --token-file "$TOKEN_FILE" \
     "${budget[@]/#/--}" 2>>"$plog" &

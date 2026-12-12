@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Print the AI JAIL's version (LEAN_KERNEL_VERSION in VERSION), the commit it was run from, and every pin
+# Print the AI JAIL's version (SUPERMAX_VERSION in VERSION), the commit it was run from, and every pin
 # in VERSION, one per line. Paste the output into a bug or security report (SECURITY.md).
 #
 #   make version
@@ -7,7 +7,7 @@
 source "$(dirname "$0")/_env.sh"
 
 if [[ "${1:-}" == "--short" ]]; then
-  echo "$LEAN_KERNEL_VERSION"
+  echo "$SUPERMAX_VERSION"
   exit 0
 fi
 
@@ -18,7 +18,7 @@ if git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
 fi
 tag="$(git -C "$ROOT" describe --tags --exact-match 2>/dev/null || true)"
 
-echo "ai-jail:       lean-kernel AI JAIL $LEAN_KERNEL_VERSION"
+echo "ai-jail:       supermax AI JAIL $SUPERMAX_VERSION"
 echo "commit:        $commit$dirty${tag:+ tag $tag}"
 echo "kernel:        $KERNEL_VERSION (longterm $KERNEL_SERIES)"
 echo "kernel key:    ${KERNEL_SIGNING_KEY:-none}"

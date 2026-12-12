@@ -23,7 +23,7 @@ def check(name, ok):
         print(f"FAIL {name}")
 
 
-jail, run, setup, sbom = (src(f"scripts/{n}") for n in ("lean-agent-jail", "run-agent.sh", "jail-setup.sh", "sbom.sh"))
+jail, run, setup, sbom = (src(f"scripts/{n}") for n in ("supermax-agent-jail", "run-agent.sh", "jail-setup.sh", "sbom.sh"))
 
 # The kernel pin: a good signature counts only from the pinned key, and --pin prints no hash without one.
 fk = src("scripts/fetch-kernel.sh")
@@ -84,7 +84,7 @@ check("run-agent: block-types passed and the wrapper checked for it", 'block-typ
 # current directory on sys.path, so a json.py wherever the script was started from would run as the owner.
 scripts_dir = os.path.join(root, "scripts")
 for name in sorted(os.listdir(scripts_dir)):
-    if not (name.endswith(".sh") or name == "lean-agent-jail"):
+    if not (name.endswith(".sh") or name == "supermax-agent-jail"):
         continue
     for n, line in enumerate(open(os.path.join(scripts_dir, name)), 1):
         # An invocation: python3 followed by an option, "-" (a script on stdin) or a script path.

@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# lean-agent-jail: run one agent VM with Firecracker under its jailer, and the API proxy as its own
+# supermax-agent-jail: run one agent VM with Firecracker under its jailer, and the API proxy as its own
 # user. Installed root-owned to /usr/local/sbin by scripts/jail-setup.sh; scripts/run-agent.sh runs it
 # through a sudoers rule that allows this one command. Never edit the installed copy; edit this file
 # and rerun the setup.
 #
-#   sudo lean-agent-jail --check                 verify the installation, start nothing
-#   sudo lean-agent-jail run=ID [max-requests=N] [max-input-tokens=N] [max-output-tokens=N] [rpm=N] [models=LIST]
+#   sudo supermax-agent-jail --check                 verify the installation, start nothing
+#   sudo supermax-agent-jail run=ID [max-requests=N] [max-input-tokens=N] [max-output-tokens=N] [rpm=N] [models=LIST]
 #                        [block-types=log|enforce]
 #
-# Inputs come from OUT (from /etc/lean-agent.conf), prepared by run-agent.sh as OWNER: bzImage and
+# Inputs come from OUT (from /etc/supermax-agent.conf), prepared by run-agent.sh as OWNER: bzImage and
 # rootfs-agent.ext4 from OUT, and from the run's own directory OUT/runs/ID (so runs can overlap):
 # scratch.ext4, task.img and vm-jail.json (paths relative to the chroot). The proxy comes from
 # REPO/scripts/api-proxy.py. Every one is read as OWNER (setpriv), so root never
@@ -16,20 +16,20 @@
 #   the jailer has chrooted it, so the config can't name anything outside the jail.
 #
 # Per run:
-#   /srv/lean-agent/firecracker/<id>/root   chroot: kernel, root image and task drive (read-only copies),
+#   /srv/supermax-agent/firecracker/<id>/root   chroot: kernel, root image and task drive (read-only copies),
 #                                           the scratch drive, the config, the seccomp filter, the vsock socket. Root-owned while root fills
 #                                           it, handed to the run's Firecracker uid only just before launch.
-#   /srv/lean-agent/firecracker/<id>/proxy  the proxy's directory, owned by lean-proxy
+#   /srv/supermax-agent/firecracker/<id>/proxy  the proxy's directory, owned by supermax-proxy
 #   Firecracker: a uid of its own for this run (FC_UID_BASE.., no passwd entry; claimed in /run, so two
 #     concurrent VMs never share one and can't reach each other's chroot), chroot, its own empty network
 #     namespace (no route anywhere), cgroup
-#     limits (memory, pids, cpu) under /sys/fs/cgroup/lean-agent/<id>, fd limit, and a tightened copy of
+#     limits (memory, pids, cpu) under /sys/fs/cgroup/supermax-agent/<id>, fd limit, and a tightened copy of
 #     its own seccomp filter (LIB/seccomp-filter.bpf from jail-setup: the release filter minus io_uring,
 #     default kill_process; scripts/seccomp-filter.sh says why)
-#   proxy: uid lean-proxy, no groups, no capabilities, no_new_privs, its own cgroup (memory, tasks),
+#   proxy: uid supermax-proxy, no groups, no capabilities, no_new_privs, its own cgroup (memory, tasks),
 #     at most 16 guest connections, 30 s idle timeout, a rate-limited and capped log. The token arrives on a pipe.
 #     Egress: root resolves api.anthropic.com, hands the addresses to the proxy (which then needs no
-#     DNS), and nftables (table inet lean_agent) lets uid lean-proxy open TCP 443 to those addresses
+#     DNS), and nftables (table inet supermax_agent) lets uid supermax-proxy open TCP 443 to those addresses
 #     only; everything else it sends is rejected.
 #   Firecracker: also a file size limit (it only ever writes into the fixed-size scratch drive). It never
 #     holds the caller's terminal: stdin is a pipe fed by a relay (cat, as OWNER) reading the wrapper's
@@ -41,14 +41,14 @@
 set -euo pipefail
 umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-LIB=/usr/local/lib/lean-agent
-BASE=/srv/lean-agent
-CONF=/etc/lean-agent.conf
-CG_PARENT=lean-agent
+LIB=/usr/local/lib/supermax-agent
+BASE=/srv/supermax-agent
+CONF=/etc/supermax-agent.conf
+CG_PARENT=supermax-agent
 UPSTREAM=api.anthropic.com
-NFT_TABLE=lean_agent
+NFT_TABLE=supermax_agent
 
-die() { echo "lean-agent-jail: $*" >&2; exit 1; }
+die() { echo "supermax-agent-jail: $*" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || die "run through sudo"
 [[ -f $CONF && "$(stat -c '%u' "$CONF")" == 0 && ! -L $CONF ]] || die "$CONF missing or not root-owned; run scripts/jail-setup.sh"
 (( ( 8#$(stat -c '%a' "$CONF") & 8#022 ) == 0 )) || die "$CONF is group/world-writable"
@@ -65,7 +65,7 @@ for v in OWNER REPO OUT TOKEN_FILE; do [[ -n "${!v:-}" ]] || die "$CONF does not
 [[ "${SUDO_USER:-}" == "$OWNER" ]] || die "only $OWNER may run this"
 owner_gid="$(id -g "$OWNER")"
 as_owner() { setpriv --reuid="$OWNER" --regid="$owner_gid" --init-groups --no-new-privs -- "$@"; }
-id -u lean-proxy >/dev/null || die "user lean-proxy missing; run scripts/jail-setup.sh"
+id -u supermax-proxy >/dev/null || die "user supermax-proxy missing; run scripts/jail-setup.sh"
 
 # Firecracker's uid: one per run, as the jailer docs recommend. With one shared uid, a Firecracker
 # compromised in one run could read or replace the files of any other run going at the same time.
@@ -77,7 +77,7 @@ FC_UID_BASE="${FC_UID_BASE:-2000000000}"
 FC_UID_COUNT="${FC_UID_COUNT:-64}"
 [[ "$FC_UID_BASE" =~ ^[1-9][0-9]{5,9}$ && "$FC_UID_COUNT" =~ ^[1-9][0-9]{0,3}$ ]] \
   && (( FC_UID_BASE + FC_UID_COUNT < 2147483647 )) || die "bad FC_UID_BASE/FC_UID_COUNT in $CONF"
-UID_DIR=/run/lean-agent/uids
+UID_DIR=/run/supermax-agent/uids
 fc_uid=""; fc_gid=""; fc_claim=""
 uid_in_use() {
   local u="$1"
@@ -96,7 +96,7 @@ uid_claimed() {  # a claim file whose wrapper is still running
 # A run whose wrapper was killed outright (SIGKILL, power loss mid-run) never ran cleanup: its chroot
 # (with a copy of the agent's home), cgroups, netns and possibly its Firecracker and proxy are left
 # behind, and its uid stays skipped. Each run reaps those first, under the uid lock. A run is stale
-# when the pid at the end of its id is no longer a lean-agent-jail process.
+# when the pid at the end of its id is no longer a supermax-agent-jail process.
 reap_stale() {
   local d id pid u cg
   for d in "$BASE"/firecracker/agent-*; do
@@ -104,8 +104,8 @@ reap_stale() {
     id="${d##*/}"
     [[ "$id" =~ ^agent-[0-9]{8}-[0-9]{6}-([0-9]+)$ ]] || continue
     pid="${BASH_REMATCH[1]}"
-    [[ -r "/proc/$pid/cmdline" ]] && tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q lean-agent-jail && continue
-    echo "lean-agent-jail: reaping stale run $id" >&2
+    [[ -r "/proc/$pid/cmdline" ]] && tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q supermax-agent-jail && continue
+    echo "supermax-agent-jail: reaping stale run $id" >&2
     for cg in "/sys/fs/cgroup/$CG_PARENT/$id" "/sys/fs/cgroup/$CG_PARENT/$id-proxy"; do
       [[ -f "$cg/cgroup.kill" ]] && echo 1 > "$cg/cgroup.kill"
     done
@@ -117,13 +117,13 @@ reap_stale() {
     for cg in "/sys/fs/cgroup/$CG_PARENT/$id" "/sys/fs/cgroup/$CG_PARENT/$id-proxy"; do
       [[ -d "$cg" ]] && rmdir "$cg" 2>/dev/null || true
     done
-    ip netns del "lean-$id" 2>/dev/null || true
+    ip netns del "supermax-$id" 2>/dev/null || true
     rm -rf -- "$d"
   done
 }
 alloc_fc_uid() {
   local u
-  install -d -o root -g root -m 0700 /run/lean-agent "$UID_DIR"
+  install -d -o root -g root -m 0700 /run/supermax-agent "$UID_DIR"
   exec 9>"$UID_DIR/.lock"
   flock 9
   reap_stale
@@ -138,14 +138,14 @@ alloc_fc_uid() {
   [[ -n "$fc_uid" ]] || die "no free Firecracker uid in $FC_UID_BASE..$((FC_UID_BASE + FC_UID_COUNT - 1))"
 }
 
-# Egress for lean-proxy: TCP 443 to the API's addresses, nothing else (no DNS either: the proxy gets
+# Egress for supermax-proxy: TCP 443 to the API's addresses, nothing else (no DNS either: the proxy gets
 # the addresses). The table persists across runs; each run adds the addresses it resolved, which
 # expire after a day. Other concurrent runs keep working because the set only grows.
 # Sets upstream_args (--upstream-addr for each address) and addrs.
 egress_setup() {
   command -v nft >/dev/null || die "nft not installed (apt install nftables)"
   local proxy_uid a
-  proxy_uid="$(id -u lean-proxy)"
+  proxy_uid="$(id -u supermax-proxy)"
   if ! nft list table inet "$NFT_TABLE" >/dev/null 2>&1; then
     nft -f - <<EOF || die "could not create the nftables egress table"
 table inet $NFT_TABLE {
@@ -160,7 +160,7 @@ table inet $NFT_TABLE {
 }
 EOF
   fi
-  # A table that already exists is only trusted if it still carries those rules for today's lean-proxy uid:
+  # A table that already exists is only trusted if it still carries those rules for today's supermax-proxy uid:
   # one left by an older version of this script, edited by hand, or written for a uid that has since changed
   # would otherwise be taken for the egress wall while enforcing something else, or nothing.
   local chain
@@ -180,11 +180,11 @@ EOF
   done
 }
 
-# What lean-proxy can reach, tested as lean-proxy: the API on 443 yes; any other host, any DNS no.
+# What supermax-proxy can reach, tested as supermax-proxy: the API on 443 yes; any other host, any DNS no.
 egress_probe() {
   local ns
   ns="$(awk '/^nameserver[ \t]+[0-9.]+$/ {print $2; exit}' /etc/resolv.conf)"
-  setpriv --reuid=lean-proxy --regid=lean-proxy --clear-groups --no-new-privs -- \
+  setpriv --reuid=supermax-proxy --regid=supermax-proxy --clear-groups --no-new-privs -- \
     python3 -I - "${addrs[0]}" "${ns:-9.9.9.9}" <<'PY'
 import socket, sys
 api, ns = sys.argv[1], sys.argv[2]
@@ -212,7 +212,7 @@ for name, got, want in [
 ]:
     ok = (got in ("connected", "answered")) == want
     bad += not ok
-    print(f"  {'PASS' if ok else 'FAIL'} lean-proxy {name}: {got}")
+    print(f"  {'PASS' if ok else 'FAIL'} supermax-proxy {name}: {got}")
 sys.exit(1 if bad else 0)
 PY
 }
@@ -235,7 +235,7 @@ if [[ "${1:-}" == "--check" ]]; then
     uid_claimed "$u" || uid_in_use "$u" || free=$((free + 1))
   done
   (( free > 0 )) || die "no free Firecracker uid in $FC_UID_BASE..$((FC_UID_BASE + FC_UID_COUNT - 1))"
-  echo "users:       Firecracker: a uid per run from $FC_UID_BASE ($free of $FC_UID_COUNT free), lean-proxy $(id -u lean-proxy):$(id -g lean-proxy)"
+  echo "users:       Firecracker: a uid per run from $FC_UID_BASE ($free of $FC_UID_COUNT free), supermax-proxy $(id -u supermax-proxy):$(id -g supermax-proxy)"
   echo "owner:       $OWNER, out $OUT"
   as_owner test -r "$TOKEN_FILE" || die "token $TOKEN_FILE not readable by $OWNER"
   echo "token:       $TOKEN_FILE (mode $(as_owner stat -c %a "$TOKEN_FILE"))"
@@ -304,7 +304,7 @@ while [[ "$d" != / ]]; do
 done
 
 id="agent-$(date +%Y%m%d-%H%M%S)-$$"
-run="$BASE/firecracker/$id"; jail="$run/root"; pdir="$run/proxy"; ns="lean-$id"
+run="$BASE/firecracker/$id"; jail="$run/root"; pdir="$run/proxy"; ns="supermax-$id"
 proxy=""; fc=""; relay=""; started=0
 as_fc() { setpriv --reuid="$fc_uid" --regid="$fc_gid" --clear-groups --no-new-privs -- "$@"; }
 cleanup() {
@@ -376,12 +376,12 @@ put "$LIB/seccomp-filter.bpf"  "$jail/seccomp-filter.bpf" 0444 root:root
 # RLIMIT_FSIZE fails, so this must not be smaller than the drive.
 FSIZE_MAX=$(( $(stat -c %s "$jail/scratch.ext4") + 64 * 1024 * 1024 ))
 put "$REPO/scripts/api-proxy.py" "$pdir/api-proxy.py" 0444 root:root
-chown lean-proxy:lean-proxy "$pdir"
+chown supermax-proxy:supermax-proxy "$pdir"
 
 egress_setup
 # The proxy: its own user, no groups, no capabilities. Token on fd 0, log appended to the run directory
 # as OWNER.
-as_owner cat -- "$tok_real" | setpriv --reuid=lean-proxy --regid=lean-proxy --clear-groups \
+as_owner cat -- "$tok_real" | setpriv --reuid=supermax-proxy --regid=supermax-proxy --clear-groups \
     --inh-caps=-all --bounding-set=-all --no-new-privs -- \
     python3 -I "$pdir/api-proxy.py" --listen "$pdir/p.sock" --token-fd 0 --landlock require "${upstream_args[@]}" "${proxy_args[@]}" \
     2> >(as_owner sh -c 'cat >> "$1"' sh "$RUNDIR/agent-proxy.log") &
@@ -404,10 +404,10 @@ for _ in $(seq 50); do [[ -S "$pdir/p.sock" ]] && break; sleep 0.1; done
 [[ -S "$pdir/p.sock" ]] || die "api-proxy did not start; see $RUNDIR/agent-proxy.log"
 # Firecracker turns a guest connection to vsock port 8080 into a connect to v.sock_8080 in the chroot.
 # A hard link puts the proxy's socket there; owning it lets Firecracker's uid connect. Checked again on
-# the link itself: lean-proxy owns $pdir and could have swapped p.sock between the test and the ln.
+# the link itself: supermax-proxy owns $pdir and could have swapped p.sock between the test and the ln.
 [[ -S "$pdir/p.sock" && ! -L "$pdir/p.sock" ]] || die "proxy socket is not a socket"
 ln -P -- "$pdir/p.sock" "$jail/v.sock_8080"
-[[ -S "$jail/v.sock_8080" && ! -L "$jail/v.sock_8080" && "$(stat -c %U "$jail/v.sock_8080")" == lean-proxy ]] \
+[[ -S "$jail/v.sock_8080" && ! -L "$jail/v.sock_8080" && "$(stat -c %U "$jail/v.sock_8080")" == supermax-proxy ]] \
   || die "proxy socket changed under us"
 chown -h "$fc_uid:$fc_gid" "$jail/v.sock_8080"
 # The chroot is complete: hand it to this run's Firecracker uid (it creates the vsock socket there).

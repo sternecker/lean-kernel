@@ -1,4 +1,4 @@
-# lean-kernel: minimal hardened Firecracker guest kernel.
+# supermax: minimal hardened Firecracker guest kernel.
 # Every target is a thin wrapper over scripts/; run the script directly for options.
 
 .PHONY: all version distro deps fetch config build check syscalls rootfs run test agent-rootfs agent agent-test sbom clean distclean

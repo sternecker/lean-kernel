@@ -40,7 +40,7 @@ it resolves the name itself; no TCP bind) and, with pinned upstream addresses, m
   --block-types MODE     a content block type not in ALLOW_BLOCKS: log (default) forwards it and logs a NOTE
                          line; enforce refuses it. See ALLOW_BLOCKS for why log is the default.
 
-Usage: api-proxy.py --listen /path/vsock.sock_8080 --token-file ~/.config/lean-kernel/oauth-token
+Usage: api-proxy.py --listen /path/vsock.sock_8080 --token-file ~/.config/supermax/oauth-token
 """
 import argparse
 import base64
@@ -684,7 +684,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     # Idle limit on the guest side of a connection (socket timeout, set by StreamRequestHandler):
     # a connection that sends nothing, or stops mid-request, is closed instead of holding a thread.
     timeout = 30
-    server_version = "lean-agent-proxy"
+    server_version = "supermax-agent-proxy"
     sys_version = ""
 
     def address_string(self):  # AF_UNIX peers have no address

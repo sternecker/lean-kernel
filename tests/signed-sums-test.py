@@ -74,7 +74,7 @@ else:
     os.chmod(home, 0o700)
     env = dict(os.environ, GNUPGHOME=home)
     g = lambda *a, **kw: subprocess.run([gpg, "--batch", "--quiet", *a], env=env, capture_output=True, **kw)
-    r = g("--passphrase", "", "--quick-generate-key", "lean-kernel test <test@invalid>", "ed25519", "sign", "never")
+    r = g("--passphrase", "", "--quick-generate-key", "supermax test <test@invalid>", "ed25519", "sign", "never")
     plain = os.path.join(tmp, "plain")
     open(plain, "w").write(BODY)
     signed = os.path.join(tmp, "signed.asc")

@@ -1,4 +1,4 @@
-# Git workflow for lean-kernel (devsecops)
+# Git workflow for supermax (devsecops)
 
 How to work in this repository with git when the code is security tooling: a hardened guest kernel, a
 jail that runs as root on the host, and a proxy that holds a credential. A bad merge here is a security
@@ -11,11 +11,11 @@ them with the commands in section 1 before relying on them, because branch count
 
 | Fact | Value | Check it |
 |------|-------|----------|
-| Remote | `origin` = `github.com/sternecker/lean-kernel`, **public** | `git remote -v` |
+| Remote | `origin` = `github.com/sternecker/supermax`, **public** | `git remote -v` |
 | Branches on origin | `main`; `vmware` (the VMware/QEMU ISO profile; its hardening came to `main` separately); `alert-autofix-3` (merged, left over); topic branches while their PRs are open | `git branch -r` |
 | Local-only branches | `devtools`, `pantsdown` (never pushed) | `git branch -vv` |
-| Worktrees | one per branch: `~/repos/lean-kernel`, `~/repos/lean-kernel-devtools`, `~/repos/lean-kernel-pantsdown` | `git worktree list` |
-| Branch protection on `main` | PR required (0 approvals), required checks `kernel` and `checks` from GitHub Actions, admins included, no force pushes or deletion (section 8) | `gh api repos/sternecker/lean-kernel/branches/main/protection` |
+| Worktrees | one per branch: `~/repos/supermax`, `~/repos/supermax-devtools`, `~/repos/supermax-pantsdown` | `git worktree list` |
+| Branch protection on `main` | PR required (0 approvals), required checks `kernel` and `checks` from GitHub Actions, admins included, no force pushes or deletion (section 8) | `gh api repos/sternecker/supermax/branches/main/protection` |
 | Commit signing | not configured | `git config commit.gpgsign` (empty) |
 | CI | `.github/workflows/build.yml` on every push and PR; read-only token, inputs pinned by digest. Job `kernel` runs `make fetch config build check syscalls`; job `checks` runs the `tests/*.py` policy tests, shellcheck, pyflakes, cppcheck, the invisible-character check and the guest C build. **No boot test runs in CI.** | `grep -n -E 'tests/\|shellcheck' .github/workflows/build.yml` |
 
@@ -42,15 +42,15 @@ Each long-lived branch lives in its own directory, so you never stash half-finis
 
 ```bash
 git worktree list                          # where each branch is checked out
-git worktree add ../lean-kernel-fix-x -b fix/x main    # new topic branch in a new directory
-git worktree remove ../lean-kernel-fix-x   # when the branch is merged
+git worktree add ../supermax-fix-x -b fix/x main    # new topic branch in a new directory
+git worktree remove ../supermax-fix-x   # when the branch is merged
 git worktree prune                         # forget directories you deleted by hand
 ```
 
 Rules:
 
 - A branch can be checked out in only one worktree. `git checkout pantsdown` inside the main
-  directory fails by design; `cd ~/repos/lean-kernel-pantsdown` instead.
+  directory fails by design; `cd ~/repos/supermax-pantsdown` instead.
 - Worktrees share one `.git` (objects, refs, config, hooks). A hook or config change applies to all.
 - Build output (`out/`, `work/`, `bin/`) is per directory and gitignored. Each worktree builds its own
   kernel with its own RANDSTRUCT seed. That is correct; do not copy `out/` between them.
@@ -78,7 +78,7 @@ Rules:
    PYTHONDONTWRITEBYTECODE=1 python3 -I tests/invisible-chars-test.py
    PYTHONDONTWRITEBYTECODE=1 python3 -I tests/jail-policy-test.py
    PYTHONDONTWRITEBYTECODE=1 python3 -I tests/signed-sums-test.py
-   shellcheck -x -P SCRIPTDIR --severity=warning scripts/*.sh scripts/lean-agent-jail guest/*.sh
+   shellcheck -x -P SCRIPTDIR --severity=warning scripts/*.sh scripts/supermax-agent-jail guest/*.sh
    ```
    Kernel-side changes also need `make fetch config build check`. CI runs all of the above (the
    `checks` job also runs pyflakes, cppcheck and the guest C build with `-Werror`), but run them before
@@ -106,7 +106,7 @@ Rules:
 
    Stacked PRs (B's base is A's branch): **deleting A's branch on merge closes B instead of
    retargeting it.** Merge A without `--delete-branch`, retarget B
-   (`gh api -X PATCH repos/sternecker/lean-kernel/pulls/<B> -f base=main`), then delete A's branch. If
+   (`gh api -X PATCH repos/sternecker/supermax/pulls/<B> -f base=main`), then delete A's branch. If
    B was closed already: push A's old tip back to its branch name, reopen B, retarget it, delete the
    branch again. Then update local `main`.
 
@@ -132,11 +132,11 @@ This repo handles a Claude OAuth token, a kernel layout seed, and root-owned ins
 
 | Item | Why | Already protected by |
 |------|-----|----------------------|
-| `~/.config/lean-kernel/oauth-token` or any copy | The proxy's credential | Lives outside the repo |
+| `~/.config/supermax/oauth-token` or any copy | The proxy's credential | Lives outside the repo |
 | `out/scripts/basic/randstruct.seed`, `out/include/generated/randstruct_hash.h`, any tarball of `out/` | Publishing the seed makes the kernel's struct layout public (NOTES section 5) | `.gitignore`: `out/`, `out-*/` |
 | `bin/`, `work/`, `*.ext4`, `*.img`, `*.log` | Build artifacts, logs may echo request paths | `.gitignore` |
 | `__pycache__/`, `*.pyc` | A tracked `.pyc` was found and removed on 2026-11-09 | `.gitignore` |
-| `/etc/lean-agent.conf`, sudoers drop-in | Host config, written by `jail-setup.sh` | Outside the repo |
+| `/etc/supermax-agent.conf`, sudoers drop-in | Host config, written by `jail-setup.sh` | Outside the repo |
 | Any kernel binary (`bzImage`, `vmlinux`) | Same layout leak as the seed | `.gitignore` via `out/` |
 
 Guard rails to add (none of these are configured today):
@@ -160,7 +160,7 @@ review on any PR touching them (and, once collaborators exist, theirs):
 | Path | Why it matters | Rule |
 |------|----------------|------|
 | `scripts/api-proxy.py` | Holds the credential; the egress policy | Run `tests/api-proxy-test.py`; add a test for every new field or header decision |
-| `scripts/lean-agent-jail`, `scripts/jail-setup.sh` | Runs as **root** via sudoers | After merging, rerun `sudo scripts/jail-setup.sh`: the installed `/usr/local/sbin` copy is separate from the repo file |
+| `scripts/supermax-agent-jail`, `scripts/jail-setup.sh` | Runs as **root** via sudoers | After merging, rerun `sudo scripts/jail-setup.sh`: the installed `/usr/local/sbin` copy is separate from the repo file |
 | `guest/jail-exec.c`, `guest/tool-shell.c` | Seccomp, Landlock, W^X | Hand-count BPF jump offsets, or simulate the filter; a wrong offset passed all tests once |
 | `scripts/console-filter.py` | Stops guest bytes reaching your terminal | Add a test for every new sequence class; run the STOK corpus test |
 | `scripts/mkrootfs-agent.sh` (init) | The guest's trust boundary | Re-run `make agent-rootfs agent-test` |
@@ -189,7 +189,7 @@ treat every conflict in a security file as a review, not a chore.
 Before touching either branch, make a backup you can return to:
 
 ```bash
-cd ~/repos/lean-kernel-pantsdown
+cd ~/repos/supermax-pantsdown
 git branch backup/pantsdown-2026-11-09
 git status --short                      # commit or stash local edits first
 ```
@@ -239,7 +239,7 @@ and permanent. Before `git push -u origin <branch>`:
 
 ## 8. Protecting `main` (configured 2026-11-25)
 
-The rule on `main` (classic branch protection, `gh api repos/sternecker/lean-kernel/branches/main/protection`):
+The rule on `main` (classic branch protection, `gh api repos/sternecker/supermax/branches/main/protection`):
 
 - A pull request is required, with **0 approvals**: GitHub doesn't let you approve your own PR, so one
   required approval would lock the only maintainer out. Raise it when there is a second reviewer.
