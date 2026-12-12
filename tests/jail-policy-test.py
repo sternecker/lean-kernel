@@ -25,6 +25,13 @@ def check(name, ok):
 
 jail, run, setup, sbom = (src(f"scripts/{n}") for n in ("lean-agent-jail", "run-agent.sh", "jail-setup.sh", "sbom.sh"))
 
+# The kernel pin: a good signature counts only from the pinned key, and --pin prints no hash without one.
+fk = src("scripts/fetch-kernel.sh")
+check("fetch-kernel: signed-sums.py is given the pinned key", '"linux-$KERNEL_VERSION.tar.xz" "$KERNEL_SIGNING_KEY")' in fk)
+check("fetch-kernel: --pin stops without a verified signature",
+      re.search(r'\[\[ "\$sig" == "good signature, key \$KERNEL_SIGNING_KEY" \]\] \|\|\s+die .*?echo "KERNEL_SHA256=\$sum"', fk, re.S) is not None
+      and "WARN: the signature was not checked" not in fk)
+check("VERSION: KERNEL_SIGNING_KEY is a full fingerprint", re.search(r"^KERNEL_SIGNING_KEY=[0-9A-F]{40}$", src("VERSION"), re.M) is not None)
 # The jailer puts Firecracker in its own PID namespace.
 check("jailer: --new-pid-ns", re.search(r'"\$LIB/jailer".*--new-pid-ns', jail, re.S) is not None)
 # Every directory on the token's resolved path must be unwritable by others (or sticky), not only its parent,

@@ -2,11 +2,13 @@
 """Read one file's sha256 out of a clearsigned checksum list (kernel.org's sha256sums.asc), from the signed
 text only, and check the signature when gpg can.
 
-  python3 -I scripts/signed-sums.py SUMS.asc NAME
+  python3 -I scripts/signed-sums.py SUMS.asc NAME [FINGERPRINT]
 
 Prints two lines: the signature status, then NAME's sha256. Exit 0 when the hash can be used (the status says
 whether the signature was checked), 1 when it can't: the file is not one clearsigned message and nothing
-else, NAME is not listed exactly once in the signed text, or gpg says the signature is bad.
+else, NAME is not listed exactly once in the signed text, gpg says the signature is bad, or the signature is
+good but its key is not FINGERPRINT (40 hex digits, the primary key's; fetch-kernel.sh passes
+KERNEL_SIGNING_KEY from VERSION).
 
 Why not grep: gpg --verify vouches for the text between the armor lines and for nothing else in the file. A
 line added before the message or after the signature is still "in the file", and grep would return it
@@ -14,8 +16,13 @@ under a good signature. So the file must be exactly one signed message (anything
 the hash is taken from inside it, and when gpg reports a good signature the text gpg verified must be the
 text read here.
 
-A missing key (or no gpg) is not an error: the pin in VERSION is the anchor and this list a second check.
-A BAD signature is one, always: someone changed the list.
+Why FINGERPRINT: gpg calls a signature good when any key in the caller's keyring made it. A list signed by
+some other key that happens to be there (a colleague's, a key imported for another project) is not
+kernel.org's list, so with FINGERPRINT given only that key's signature counts, and another key's is refused.
+
+A missing key (or no gpg) is not an error here: the status says "not verified", and the caller decides
+(make fetch goes on, the pin in VERSION being the anchor; fetch-kernel.sh --pin stops, because it sets that
+anchor). A BAD signature is an error, always: someone changed the list.
 """
 import re
 import shutil
@@ -70,8 +77,9 @@ def find(body, name):
     return hits[0]
 
 
-def gpg_status(path, body):
-    """A description of the signature check. Raises Refused on a bad signature."""
+def gpg_status(path, body, want=None):
+    """A description of the signature check. Raises Refused on a bad signature, and on a good one made by
+    a key other than want (a primary key fingerprint) when want is given."""
     gpg = shutil.which("gpg")
     if not gpg:
         return "not checked (no gpg)"
@@ -85,21 +93,28 @@ def gpg_status(path, body):
         d = subprocess.run([gpg, "--batch", "--decrypt", path], capture_output=True)
         if d.returncode != 0 or [x.rstrip() for x in d.stdout.decode("ascii", "replace").splitlines()] != [x.rstrip() for x in body]:
             raise Refused("the text gpg verified is not the text in the file's signed message")
-        fpr = next(s[1] for s in st if s[0] == "VALIDSIG")
+        # VALIDSIG: the fingerprint of the key that signed (possibly a subkey), eight more fields, then the
+        # primary key's fingerprint. An older gpg without the last field names the signing key only.
+        valid = [s for s in st if s and s[0] == "VALIDSIG"]
+        if len(valid) != 1 or len(valid[0]) < 2:
+            raise Refused("gpg reported more than one signature, or none it names")
+        fpr = (valid[0][10] if len(valid[0]) > 10 else valid[0][1]).upper()
+        if want and fpr != want:
+            raise Refused(f"good signature, but by key {fpr}, not the pinned {want}: this is not the list that key signs")
         return f"good signature, key {fpr}"
     why = "no public key" if "NO_PUBKEY" in words else "expired or revoked key" if words & {"EXPKEYSIG", "REVKEYSIG"} else "gpg could not check it"
     return f"not verified ({why}; gpg --locate-keys autosigner@kernel.org fetches the key)"
 
 
 def main(argv):
-    if len(argv) != 3:
+    if len(argv) not in (3, 4) or (len(argv) == 4 and not re.fullmatch(r"[0-9A-Fa-f]{40}", argv[3])):
         sys.exit(__doc__.split("\n\n")[1])
-    path, name = argv[1], argv[2]
+    path, name, want = argv[1], argv[2], argv[3].upper() if len(argv) == 4 else None
     try:
         with open(path, "rb") as f:
             body = signed_lines(f.read(16 << 20))
         digest = find(body, name)
-        status = gpg_status(path, body)
+        status = gpg_status(path, body, want)
     except (Refused, OSError) as e:
         sys.exit(f"signed-sums: {path}: {e}")
     print(status)

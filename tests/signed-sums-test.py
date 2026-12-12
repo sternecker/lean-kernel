@@ -28,11 +28,11 @@ def check(name, ok, detail=""):
         print(f"FAIL {name} {detail}")
 
 
-def run(text, name=NAME, env=None):
+def run(text, name=NAME, env=None, key=()):
     p = os.path.join(tmp, "sums.asc")
     with open(p, "w") as f:
         f.write(text)
-    r = subprocess.run([sys.executable, "-I", script, p, name], capture_output=True, text=True, env=env)
+    r = subprocess.run([sys.executable, "-I", script, p, name, *key], capture_output=True, text=True, env=env)
     return r.returncode, r.stdout.splitlines(), r.stderr
 
 
@@ -58,6 +58,13 @@ for what, text in [
 ]:
     rc, out, err = run(text, env=nogpg)
     check(f"refused: {what}", rc == 1 and not out and "signed-sums:" in err, (rc, out, err))
+
+OTHER = "0123456789ABCDEF0123456789ABCDEF01234567"
+rc, out, err = run(MSG + BODY + SIG, env=nogpg, key=[OTHER])
+check("pinned key, no gpg: still not checked, hash read", rc == 0 and out[1:] == [GOOD] and "not checked" in out[0], (rc, out, err))
+for bad in ("632D3A06589DA6B1", OTHER + "0", "G" * 40, ""):
+    rc, out, err = run(MSG + BODY + SIG, env=nogpg, key=[bad])
+    check(f"a fingerprint that is not 40 hex digits is a usage error ({bad!r})", rc == 1 and not out, (rc, out, err))
 
 gpg = shutil.which("gpg")
 if not gpg:
@@ -89,6 +96,30 @@ else:
         rc, out, err = run(text, env=dict(os.environ, GNUPGHOME=empty))
         check("no public key: hash still read, reported as not verified",
               rc == 0 and out[0].startswith("not verified (no public key") and out[1] == GOOD, (rc, out, err))
+        # The pinned key: a good signature counts only from it. gpg alone accepts any key in the keyring.
+        fpr = [x.split(":")[9] for x in g("--with-colons", "--list-keys").stdout.decode().splitlines() if x.startswith("fpr:")][0]
+        rc, out, err = run(text, env=env, key=[fpr])
+        check("pinned key: its good signature is accepted", rc == 0 and out == [f"good signature, key {fpr}", GOOD], (rc, out, err))
+        rc, out, err = run(text, env=env, key=[fpr.lower()])
+        check("pinned key: fingerprint case does not matter", rc == 0 and out == [f"good signature, key {fpr}", GOOD], (rc, out, err))
+        rc, out, err = run(text, env=env, key=[OTHER])
+        check("pinned key: a good signature by another key in the keyring is refused",
+              rc == 1 and not out and "not the pinned" in err, (rc, out, err))
+        rc, out, err = run(text.replace(GOOD, EVIL), env=env, key=[fpr])
+        check("pinned key: bad signature still fatal", rc == 1 and not out and "BAD signature" in err, (rc, out, err))
+        rc, out, err = run(text, env=dict(os.environ, GNUPGHOME=empty), key=[fpr])
+        check("pinned key, not in the keyring: not verified", rc == 0 and out[0].startswith("not verified (no public key"), (rc, out, err))
+        # Signed by a signing subkey: the pin names the primary key, which is what VERSION holds.
+        r3 = g("--passphrase", "", "--quick-add-key", fpr, "ed25519", "sign", "never")
+        r4 = g("--yes", "--output", signed, "--clearsign", plain)
+        if r3.returncode or r4.returncode:
+            print("skip: could not add a signing subkey:", (r3.stderr or r4.stderr).decode().strip()[:200])
+        else:
+            rc, out, err = run(open(signed).read(), env=env, key=[fpr])
+            st = subprocess.run([gpg, "--batch", "--status-fd", "1", "--verify", signed], env=env, capture_output=True, text=True).stdout
+            by_subkey = any(x.split()[1:3][-1:] != [fpr] for x in st.splitlines() if x.startswith("[GNUPG:] VALIDSIG"))
+            check("pinned key: a signature by its subkey is accepted as the primary's",
+                  by_subkey and rc == 0 and out == [f"good signature, key {fpr}", GOOD], (by_subkey, rc, out, err))
         subprocess.run(["gpgconf", "--kill", "all"], env=env, capture_output=True)
 shutil.rmtree(tmp, ignore_errors=True)
 print("signed-sums:", "FAIL" if fails else "ok", f"({fails} failures)")

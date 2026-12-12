@@ -2,7 +2,8 @@
 # Download the pinned longterm kernel tarball, verify it against KERNEL_SHA256 in VERSION and against
 # kernel.org's list, extract, apply patches/*.patch (see patches/README.md).
 # --check: compare VERSION to the current longterm release for the series and exit 1 if behind.
-# --pin:   print the KERNEL_SHA256 line for the version in VERSION (for a bump).
+# --pin:   print the KERNEL_SHA256 line for the version in VERSION (for a bump). Needs gpg and the
+#          kernel.org autosigner key (KERNEL_SIGNING_KEY): without a verified signature it prints no hash.
 source "$(dirname "$0")/_env.sh"
 
 if [[ "${1:-}" == "--check" ]]; then
@@ -33,14 +34,16 @@ fetch() { curl -fsSL --retry 2 -o "$2.part" "$1" && mv -f -- "$2.part" "$2"; }
 # kernel.org's sha256 list. It's clearsigned by the kernel.org checksum autosigner; gpg checks that
 # signature if the key is in your keyring (gpg --locate-keys autosigner@kernel.org fetches it over WKD).
 # scripts/signed-sums.py reads the tarball's line from the signed text only (a grep over the file would also
-# match a line added outside it, under a good signature) and stops on a bad signature. A missing key is
-# reported, not fatal. Sets sum (the sha256) and sig (the signature status); returns 1 if the list can't be
+# match a line added outside it, under a good signature) and stops on a bad signature, and on a good one
+# made by any key but KERNEL_SIGNING_KEY (VERSION): gpg alone accepts every key in the keyring. A missing
+# key is reported, not fatal here; --pin below makes it fatal. Sets sum (the sha256) and sig (the signature status); returns 1 if the list can't be
 # downloaded, 2 if it was refused (signed-sums.py has said why).
 kernel_org_sum() {
   local out
   sum=""; sig=""
+  [[ "${KERNEL_SIGNING_KEY:-}" =~ ^[0-9A-F]{40}$ ]] || die "VERSION has no KERNEL_SIGNING_KEY (the kernel.org autosigner's fingerprint)"
   fetch "$KERNEL_URL/sha256sums.asc" "$sums" || return 1
-  out="$(python3 -I "$ROOT/scripts/signed-sums.py" "$sums" "linux-$KERNEL_VERSION.tar.xz")" || return 2
+  out="$(python3 -I "$ROOT/scripts/signed-sums.py" "$sums" "linux-$KERNEL_VERSION.tar.xz" "$KERNEL_SIGNING_KEY")" || return 2
   sig="${out%%$'\n'*}"; sum="${out##*$'\n'}"
   [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || return 2
 }
@@ -50,7 +53,10 @@ if [[ "${1:-}" == "--pin" ]]; then
   [[ $rc != 1 ]] || die "can't download $KERNEL_URL/sha256sums.asc"
   [[ $rc == 0 ]] || die "kernel.org's sha256sums.asc was refused (above): no hash to pin"
   echo "kernel.org sha256sums.asc signature: $sig"
-  [[ "$sig" == "good signature"* ]] || echo "WARN: the signature was not checked, so this hash is only what the download said. Get the key and rerun before pinning."
+  # This is where the anchor is set, so "not verified" is not good enough: whoever can change the download
+  # can also swap the signature for one by a key nobody here has, which reads as a missing key.
+  [[ "$sig" == "good signature, key $KERNEL_SIGNING_KEY" ]] ||
+    die "no hash to pin: the signature was not verified, so the hash is only what the download said. Get the key (gpg --locate-keys autosigner@kernel.org; its fingerprint must be KERNEL_SIGNING_KEY in VERSION) and rerun."
   echo "put this in VERSION:"
   echo "KERNEL_SHA256=$sum"
   exit 0
