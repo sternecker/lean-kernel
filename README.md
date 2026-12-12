@@ -1,4 +1,4 @@
-# lean-kernel AI JAIL
+# supermax AI JAIL
 
 A minimal, hardened Linux guest kernel for running untrusted AI agents in Firecracker microVMs, one VM per agent, and a jailed setup that runs Claude Code in one: the credential stays in a host-side proxy, never in the VM.
 
@@ -8,12 +8,12 @@ The point: an agent that processes attacker-controlled content should not share 
 
 - `HOWTO.md`: step by step from here to a booted guest, expected outputs, troubleshooting, cadence, what comes after.
 - `NOTES.md`: why a separate kernel, what every cut and hardening option buys, honest limits, open questions.
-- `~/repos/lean-kernel-devtools` (local working copy, not published): the same jail with a developer agent image (Python, Node.js, gcc/make, nasm on a Debian base). Its README lists how it differs from this repo.
+- `~/repos/supermax-devtools` (local working copy, not published): the same jail with a developer agent image (Python, Node.js, gcc/make, nasm on a Debian base). Its README lists how it differs from this repo.
 
 ## Layout
 
 ```
-VERSION                  the AI JAIL's version (LEAN_KERNEL_VERSION) and the pinned kernel, Firecracker, Claude Code and
+VERSION                  the AI JAIL's version (SUPERMAX_VERSION) and the pinned kernel, Firecracker, Claude Code and
                          checker versions; `make version` prints them all
 SECURITY.md              how to report a vulnerability, what is in scope, what goes upstream instead
 LICENSE                  Apache-2.0 (this project's own source)
@@ -23,14 +23,14 @@ patches/                 kernel patches applied on top of the pinned tarball (cu
                          README.md there lists each with its upstream status
 configs/
   base-firecracker-x86_64-6.18.config   Firecracker's reference microvm config (upstream, unmodified)
-  lean.fragment          the cuts and the gcc-safe hardening, applied on top of base
+  supermax.fragment          the cuts and the gcc-safe hardening, applied on top of base
   llvm.fragment          CFI + RANDSTRUCT + KSTACK_ERASE, applied to the default clang build
   vsock-only.fragment    no TCP/IP, no NIC driver, no AF_PACKET; applied only with VSOCK_ONLY=1
   checker-accepted.txt   kernel-hardening-checker FAILs reviewed and accepted, each with its reason
 scripts/
   _env.sh                shared settings for every script (paths, toolchain, VERSION)
   all.sh                 make all: every non-interactive step in order, with a timing summary
-  version.sh             make version: LEAN_KERNEL_VERSION, the commit, and every pin, for a report
+  version.sh             make version: SUPERMAX_VERSION, the commit, and every pin, for a report
   distro-check.sh        which distro family the host is (debian/rhel); every target stops on anything else
   deps-check.sh          what's missing on this host
   fetch-kernel.sh        download + verify the pinned longterm tarball into work/, apply patches/
@@ -48,7 +48,7 @@ scripts/
   run-agent.sh           boot the agent VM (interactive, headless or self-test), one out/runs/<id>/ per run
   console-filter.py      interactive console: passes the sequences the TUI needs, drops clipboard/OSC/DCS and the rest
   api-proxy.py           host-side API proxy: holds the credential, allowlists paths/headers/bodies, denylists dangerous betas, budgets
-  lean-agent-jail        root wrapper: Firecracker under the jailer (uid per run), the proxy as lean-proxy
+  supermax-agent-jail        root wrapper: Firecracker under the jailer (uid per run), the proxy as supermax-proxy
   jail-setup.sh          one-time sudo install of the wrapper, users, sudoers rule, config and seccomp filter
   seccomp-filter.sh      Firecracker's seccomp filter: the release's own minus io_uring, default kill_process
   sbom.sh                SPDX + CycloneDX SBOM of the agent image with syft (make sbom)
@@ -76,10 +76,10 @@ out/                     bzImage, vmlinux + System.map, .config, images; runs/<i
 make all       # every step below that needs no input and spends no tokens, stopping at the first failure
                # (scripts/all.sh --vsock adds the vsock-only profile; --no-agent skips the agent steps)
 make version   # the AI JAIL's version, the commit, and every pin in VERSION (paste into a report)
-make distro    # detected distro family (debian or rhel); LEAN_DISTRO=debian|rhel overrides detection
+make distro    # detected distro family (debian or rhel); SUPERMAX_DISTRO=debian|rhel overrides detection
 make deps      # lists missing packages; prints the apt (Debian family) or dnf (RHEL family) line
 make fetch     # kernel tarball, sha256 verified against kernel.org, then patches/ applied
-make config    # merge base + lean.fragment, fail if any option was dropped by a dependency
+make config    # merge base + supermax.fragment, fail if any option was dropped by a dependency
 make build     # clang build (the default); LLVM=0 make build for gcc, without CFI/RANDSTRUCT/KSTACK_ERASE
 make check     # KSPP hardening checker, shows only failures
 make rootfs    # 64 MB busybox ext4 image with a serial-console shell
@@ -94,7 +94,7 @@ make sbom      # SPDX + CycloneDX SBOM of the agent image (needs syft; run after
 
 `make config` is the step that matters. `merge_config.sh` silently lets Kconfig dependencies override a fragment line; `configure.sh` re-reads the fragment afterwards and refuses to continue if any `=y` didn't take or any `is not set` came back as built-in. A cut that didn't happen is a false sense of security.
 
-## What gets cut (see `configs/lean.fragment` for the full list)
+## What gets cut (see `configs/supermax.fragment` for the full list)
 
 Modules (none; everything built in, no LKM rootkits), io_uring, user namespaces, BPF syscall, netfilter, kexec, /dev/mem, debugfs, 32-bit syscall table, legacy vsyscall, legacy (BSD) ptys, cross-process memory access, fanotify, file handles, FUSE/NFS/CIFS/9p, USB, sound, graphics, wireless, kprobes/ftrace, staging drivers. `perf_event_open` can't be cut on x86 (it's forced on), and Unix98 ptys stay; `jail-exec` refuses `perf_event_open` for the agent. With `VSOCK_ONLY=1`, also TCP/IP, the virtio NIC driver and packet sockets: the guest's only channel out is vsock. Kept: virtio block/net/console/vsock (net only in the default profile; the virtio-rng driver is built in but no entropy device is configured), ext4, serial console, seccomp, Landlock, Yama, lockdown.
 

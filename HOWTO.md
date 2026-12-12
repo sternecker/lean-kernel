@@ -15,7 +15,7 @@ Working on the development host:
   unlisted content block type in that session. Against a local server, one tool turn of 2.1.346 sent the same
   fields, headers, betas and tool list as 2.1.330.
 - The agent VM (9.5) runs Claude Code jailed: Firecracker under the jailer with a uid per run, the API proxy as
-  `lean-proxy`, the credential outside the VM. `make agent-test` passes 32 checks (one of them records a known gap: in-process JIT works).
+  `supermax-proxy`, the credential outside the VM. `make agent-test` passes 32 checks (one of them records a known gap: in-process JIT works).
 
 A caution before any of it: the author does not claim the jails are completely secure or free of errors. This is
 hand-built defense in depth, with known gaps (listed where they occur, e.g. the serial console in 9.5 and the
@@ -35,12 +35,12 @@ sudo apt install clang-22 lld-22      # the default clang build; both are in tri
 Use the versioned packages: plain `clang lld` installs 19, which can't build `KSTACK_ERASE`. The LLVM build
 needs clang >= 22 (`CLANG_MIN` in `VERSION`, the version the configs and checker results were verified with);
 `make deps` reports an older one and `make config` / `make build` stop on it. With several LLVMs installed the
-scripts take the newest `/usr/lib/llvm-N`; `LEAN_LLVM_DIR=/usr/lib/llvm-22/bin` picks one explicitly.
+scripts take the newest `/usr/lib/llvm-N`; `SUPERMAX_LLVM_DIR=/usr/lib/llvm-22/bin` picks one explicitly.
 `LLVM=0` builds with gcc and needs only the first line, but loses CFI, RANDSTRUCT and KSTACK_ERASE.
 
 `make deps` tells you what's still missing and prints the apt line. Every make target first checks the host's
 distro family from `/etc/os-release` (`make distro` shows the result) and stops on anything that is not Debian-
-or RHEL-family; `LEAN_DISTRO=debian|rhel` forces one. On the RHEL family (Fedora, CentOS Stream, Rocky, Alma)
+or RHEL-family; `SUPERMAX_DISTRO=debian|rhel` forces one. On the RHEL family (Fedora, CentOS Stream, Rocky, Alma)
 `make deps` prints the `dnf` line with that family's package names (`elfutils-libelf-devel`, `openssl-devel`,
 unversioned `clang lld`). CentOS Stream 10 and RHEL 10 ship clang 22.1.8, which meets the minimum; older
 releases need a newer `llvm-toolset` or `LLVM=0`. The build is exercised on Debian 13 and CentOS Stream 10.
@@ -59,7 +59,7 @@ LLVM=0 make config     # gcc build: no CFI, RANDSTRUCT or KSTACK_ERASE
 VSOCK_ONLY=1 make config   # vsock-only profile: also applies configs/vsock-only.fragment
 ```
 
-What happens: `base-firecracker-x86_64-6.18.config` + `configs/lean.fragment` are merged with the kernel's
+What happens: `base-firecracker-x86_64-6.18.config` + `configs/supermax.fragment` are merged with the kernel's
 `merge_config.sh`, then `make olddefconfig` resolves dependencies. Then `scripts/configure.sh` re-reads
 every fragment line against the final `out/.config`.
 
@@ -124,7 +124,7 @@ Firecracker starts with `vm/vm.json` (2 vCPUs, 512 MB, vsock CID 3, no network),
 terminal. The init script prints the first test:
 
 ```
-lean-kernel guest: 6.18.67
+supermax guest: 6.18.67
 modules dir present? no
 io_uring: absent
 user ns:  absent
@@ -159,7 +159,7 @@ Builds `tests/probe.c` and `guest/jail-exec.c` statically, puts them in a separa
 command line as `make run`, and fails unless every check passes. Takes about 10 seconds after the build.
 Full console log: `out/test.log`. Expect `PROBE: root 96 / user 83 / jailed 30 passed, 0 failed` (vsock-only: `jailed 28`). Both passes start with checks that `/proc`, `/sys` and `/dev` are actually mounted, so a failed mount can't make the
 "absent" checks pass. The vsock-only build gets `probe_profile=vsock` on its kernel command line and asserts that
-IPv4 is gone. To test that profile without touching `out/`, run `VSOCK_ONLY=1 LEAN_OUT=$PWD/out-vsock make config build test`.
+IPv4 is gone. To test that profile without touching `out/`, run `VSOCK_ONLY=1 SUPERMAX_OUT=$PWD/out-vsock make config build test`.
 The root pass includes the image-ownership checks, `jail-exec` bad-UID refusals, and the boot sysctls (`kptr_restrict=2`, `memfd_noexec=2`, executable memfd refused). The jailed pass runs with the agent's policy shape (`--rw /tmp --connect 8080`). It checks the Landlock file and TCP rules against a world-writable directory, which only Landlock can refuse. It also checks that vsock and netlink sockets and an unlisted syscall are refused, and that inherited fds are closed.
 
 The probe runs three passes: as root, as uid 65534, and as uid 65534 under `jail-exec` (§6c).
@@ -303,7 +303,7 @@ Prints `up to date` or `BEHIND: pinned X, current longterm Y`. When behind:
    - `make build` fails if the config it builds isn't byte-identical to the one `make config` verified.
      That happens when the toolchain changed, which can silently drop CFI, RANDSTRUCT, KSTACK_ERASE and LTO.
    - `make check` fails on any hardening-checker FAIL that isn't in `configs/checker-accepted.txt`.
-3. Commit `VERSION` and the `.config` diff (`out/lean-<ver>.config` is copied for exactly this; diff it
+3. Commit `VERSION` and the `.config` diff (`out/supermax-<ver>.config` is copied for exactly this; diff it
    against the previous one before committing).
 
 Firecracker, weekly as well:
@@ -357,12 +357,12 @@ with the release's own filter tightened by `scripts/seccomp-filter.sh`: the io_u
 opcodes bypass seccomp, and the Async block engine that needs them is not used) and `kill_process` instead of
 `trap` as the default action. The unjailed paths build `out/seccomp-filter.bpf`; `jail-setup.sh` builds a
 root-owned copy from the verified tarball for the jail. `docs/firecracker-review-v1.17.0.md` has the reasoning.
-`lean-agent-jail --check` also shows the host-level items Firecracker's production guide asks for (io_uring
+`supermax-agent-jail --check` also shows the host-level items Firecracker's production guide asks for (io_uring
 disabled, no swap, SMT, KSM); it reports them, it does not change them.
 
 ```sh
 claude setup-token                       # on the host; prints a long-lived subscription token
-mkdir -p ~/.config/lean-kernel && (umask 077; cat > ~/.config/lean-kernel/oauth-token)   # paste it, then ctrl-d
+mkdir -p ~/.config/supermax && (umask 077; cat > ~/.config/supermax/oauth-token)   # paste it, then ctrl-d
 make agent-rootfs                        # out/rootfs-agent.ext4: the host's claude binary + bash + socat + jail-exec
 make agent                               # interactive: bash as uid 10000, run `claude`; `exit` powers off
 TASK='List the files in / and say what this machine is.' make agent   # headless, log in out/agent.log
@@ -507,28 +507,28 @@ A newer host version is noted and ignored. To bump:
 **Jailed (9.2).** Run `sudo scripts/jail-setup.sh` once, and `make agent` uses the jail from then on. The jail is
 the default: without it, `make agent` refuses to run. `JAIL=0` runs unjailed (Firecracker and the proxy as you), and
 `JAIL=auto` uses the jail if it's installed and otherwise runs unjailed with a warning. What the setup installs:
-- The user `lean-proxy` (and removes `lean-fc` from an older install: Firecracker no longer has a user of its own).
-- Root-owned copies of the jailer and Firecracker from the pinned release tarball, in `/usr/local/lib/lean-agent`.
+- The user `supermax-proxy` (and removes `lean-fc` from an older install: Firecracker no longer has a user of its own).
+- Root-owned copies of the jailer and Firecracker from the pinned release tarball, in `/usr/local/lib/supermax-agent`.
   Root never runs the ones in `bin/`, because you can write to that directory.
-- The wrapper, `/usr/local/sbin/lean-agent-jail`.
-- `/etc/lean-agent.conf`.
+- The wrapper, `/usr/local/sbin/supermax-agent-jail`.
+- `/etc/supermax-agent.conf`.
 - A sudoers rule that lets you run only that wrapper without a password.
 
-Each run gets a fresh chroot under `/srv/lean-agent/firecracker/<id>/root`:
-- **Firecracker** runs as a uid of its own for this run (from `FC_UID_BASE` in `/etc/lean-agent.conf`, default
+Each run gets a fresh chroot under `/srv/supermax-agent/firecracker/<id>/root`:
+- **Firecracker** runs as a uid of its own for this run (from `FC_UID_BASE` in `/etc/supermax-agent.conf`, default
   2000000000, 64 of them; no passwd entry), so two VMs running at once can't reach each other's chroot. The wrapper
-  claims it under `/run/lean-agent/uids` and skips any uid with a passwd or group entry, a subuid/subgid range, a
+  claims it under `/run/supermax-agent/uids` and skips any uid with a passwd or group entry, a subuid/subgid range, a
   process, or files left by a crashed run. The chroot stays root-owned while root fills it and goes to that uid
   only just before Firecracker starts. It runs in an empty network namespace, so it has no route anywhere. A cgroup caps it
   at 2.5 GiB of memory, 64 pids and 2 CPUs, and the jailer applies an fd limit and Firecracker's own seccomp filter.
-- **The proxy** runs as `lean-proxy`, with no groups, no capabilities and `no_new_privs`. The wrapper pipes the
-  token to it, so `lean-proxy` never needs access to your home directory, which is mode 710 anyway.
+- **The proxy** runs as `supermax-proxy`, with no groups, no capabilities and `no_new_privs`. The wrapper pipes the
+  token to it, so `supermax-proxy` never needs access to your home directory, which is mode 710 anyway.
 - **Inputs:** the wrapper reads the kernel, images, config and proxy script as you and copies them into the jail,
   so root never reads a file for it that you couldn't.
 - **Cleanup:** the scratch drive is copied back to the run's `out/runs/<id>/` (kept for `KEEP_SCRATCH=1`, else
   discarded), and everything else is removed. A run whose wrapper was killed outright is cleaned up by the next run.
 
-`sudo lean-agent-jail --check` verifies the installation. After editing `scripts/lean-agent-jail`, run
+`sudo supermax-agent-jail --check` verifies the installation. After editing `scripts/supermax-agent-jail`, run
 `sudo scripts/jail-setup.sh` again; `sudo scripts/jail-setup.sh uninstall` removes it all. Changes to the proxy
 take effect without reinstalling, because the wrapper copies `scripts/api-proxy.py` into the jail on every run.
 
@@ -541,8 +541,8 @@ bounds it. These are all set per session:
   and capped at 5000 lines (`--max-log-lines`). Dropped lines are counted and reported. Lines are bounded in
   bytes too: guest-chosen text in a refusal (a field name, a source type, a model) is cut to 64 characters and
   any line to 1024, so a 32 MB field name is not a 32 MB log line.
-- **cgroup (jailed):** the proxy runs in its own, `lean-agent/<id>-proxy`, with 256 MiB of memory, 32 tasks and
-  one CPU (`PROXY_MEM_MAX`, `PROXY_PIDS_MAX`, `PROXY_CPU_MAX` in `/etc/lean-agent.conf`). The CPU cap matters
+- **cgroup (jailed):** the proxy runs in its own, `supermax-agent/<id>-proxy`, with 256 MiB of memory, 32 tasks and
+  one CPU (`PROXY_MEM_MAX`, `PROXY_PIDS_MAX`, `PROXY_CPU_MAX` in `/etc/supermax-agent.conf`). The CPU cap matters
   because a request is parsed before the budget and rate limit apply, so refused requests cost CPU that
   nothing else counts.
 - **Firecracker's fds (jailed):** Firecracker never holds your terminal. Its stdin is a pipe from a relay that
@@ -583,8 +583,8 @@ child per connection, capped at 16 (`max-children=16`, the host proxy's own conn
 waits in the listen backlog, and the bridge's uid is capped at 32 processes as a backstop.
 
 **Proxy egress.** The wrapper resolves `api.anthropic.com` as root and passes the addresses to the proxy, which connects
-to them directly. It still verifies TLS for the name, so it needs no DNS. The nftables table `inet lean_agent`, created on
-the first jailed run and removed by uninstall, lets uid `lean-proxy` open TCP 443 to those addresses and rejects
+to them directly. It still verifies TLS for the name, so it needs no DNS. The nftables table `inet supermax_agent`, created on
+the first jailed run and removed by uninstall, lets uid `supermax-proxy` open TCP 443 to those addresses and rejects
 everything else it sends. Firecracker also gets a file size limit (`fsize`): the scratch drive plus 64 MiB.
 It runs in its own PID namespace (`--new-pid-ns`), as that namespace's init, so it sees no host process. The jailer
 exits as soon as it has started Firecracker, so the wrapper waits on the VM's cgroup (or, with `CGROUPS=0`, on the run's

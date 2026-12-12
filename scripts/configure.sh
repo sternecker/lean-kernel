@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# base config + lean.fragment (+ llvm.fragment unless LLVM=0, + vsock-only.fragment with VSOCK_ONLY=1)
+# base config + supermax.fragment (+ llvm.fragment unless LLVM=0, + vsock-only.fragment with VSOCK_ONLY=1)
 # -> out/.config, then verify every fragment line survived Kconfig dependency resolution.
 # When two fragments set the same option, the later one wins (as in merge_config.sh) and is what's checked.
 # merge_config.sh warns and moves on when a dependency overrides a line; this script does not.
@@ -10,7 +10,7 @@ require_patched
 require_clang
 mkdir -p "$OUT"
 
-frags=("$ROOT/configs/lean.fragment")
+frags=("$ROOT/configs/supermax.fragment")
 [[ "$LLVM" == "1" ]] && frags+=("$ROOT/configs/llvm.fragment")
 [[ "$VSOCK_ONLY" == "1" ]] && frags+=("$ROOT/configs/vsock-only.fragment")
 
@@ -66,6 +66,6 @@ echo "verification: $fail failed, $warn warnings"
 if [[ $fail -gt 0 && "${ALLOW_DRIFT:-0}" != "1" ]]; then
   die "fragment lines did not take effect (FAIL lines above): a Kconfig dependency overrode them, or the symbol doesn't exist. Fix the fragment (add the dependency, rename, or drop the line and record why). ALLOW_DRIFT=1 to continue anyway."
 fi
-profile="lean"; [[ "$VSOCK_ONLY" == "1" ]] && profile="lean-vsock"
+profile="supermax"; [[ "$VSOCK_ONLY" == "1" ]] && profile="supermax-vsock"
 cp "$OUT/.config" "$OUT/$profile-$KERNEL_VERSION.config"
 echo "config: $OUT/.config"

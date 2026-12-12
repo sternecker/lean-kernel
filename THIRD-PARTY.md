@@ -1,6 +1,6 @@
 # Third-party components
 
-lean-kernel's own source (the scripts, configs, C programs, docs and tests tracked
+supermax's own source (the scripts, configs, C programs, docs and tests tracked
 in this repository) is licensed under Apache-2.0; see `LICENSE`.
 
 It does not vendor any third-party code: nothing below is committed to this
@@ -16,7 +16,7 @@ writing and may lag a bump.
 
 These are downloaded into `work/` and `bin/` (both gitignored) by `make fetch` /
 `make deps`. This repo distributes only source that *references* them, so their
-licenses impose no obligation on the lean-kernel source as committed.
+licenses impose no obligation on the supermax source as committed.
 
 | Component | Version | Upstream | License |
 |-----------|---------|----------|---------|
@@ -54,7 +54,7 @@ glibc is pulled in as the shared libraries of the binaries above (via `ldd` in
 
 - Using Linux UAPI headers (`linux/landlock.h`, `linux/seccomp.h`, etc.) in
   `guest/jail-exec.c` is covered by the kernel's `Linux-syscall-note` exception and
-  does not make lean-kernel's source a derivative work of the kernel.
+  does not make supermax's source a derivative work of the kernel.
 - `AGENT_EXEC=1` and image changes do not alter the component set above; a different
   agent image (e.g. the separate devtools image) ships a different set and needs its
   own notice file.

@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A minimal, hardened Linux guest kernel for Firecracker microVMs, plus a jail ("AI JAIL") that runs Claude Code inside one VM per agent. The credential stays in a host-side proxy; the guest only gets vsock to it. This is security tooling: a regression in the jail, proxy, filters or config fragments is a security bug, not just a bug. `README.md` has the layout and threat model, `HOWTO.md` the procedure (§9.5 = the agent VM as built), `NOTES.md` the reasoning behind each cut and hardening option, `docs/GIT-WORKFLOW.md` the git and review rules.
 
-Supported hosts: Debian and RHEL families only (`scripts/_env.sh` stops on anything else; `LEAN_DISTRO=debian|rhel` overrides detection). x86_64 only.
+Supported hosts: Debian and RHEL families only (`scripts/_env.sh` stops on anything else; `SUPERMAX_DISTRO=debian|rhel` overrides detection). x86_64 only.
 
 ## Commands
 
@@ -20,10 +20,10 @@ make syscalls                # syscalls present / compiled out in out/vmlinux (s
 make rootfs test             # boot the probe guest headless (needs KVM + Firecracker)
 make agent-rootfs agent-test # build the agent image and check its hardening from inside (no tokens)
 make agent                   # Claude Code in the VM; TASK='...' make agent for headless
-make version                 # LEAN_KERNEL_VERSION, commit, and every pin
+make version                 # SUPERMAX_VERSION, commit, and every pin
 ```
 
-Build knobs (env): `LLVM=0` (gcc build, loses CFI/RANDSTRUCT/KSTACK_ERASE; default is clang ≥ `CLANG_MIN`), `VSOCK_ONLY=1` (adds `configs/vsock-only.fragment`), `LEAN_OUT=<dir>` (alternate output dir for a second profile), `LEAN_LLVM_DIR`, `JOBS`. Agent run knobs (`AGENT_SELFTEST`, `AGENT_STRACE`, `AGENT_EXEC`, budgets `AGENT_MAX_*`/`AGENT_RPM`/`AGENT_MODELS`, `JAIL=0`) are documented at the top of `scripts/run-agent.sh`.
+Build knobs (env): `LLVM=0` (gcc build, loses CFI/RANDSTRUCT/KSTACK_ERASE; default is clang ≥ `CLANG_MIN`), `VSOCK_ONLY=1` (adds `configs/vsock-only.fragment`), `SUPERMAX_OUT=<dir>` (alternate output dir for a second profile), `SUPERMAX_LLVM_DIR`, `JOBS`. Agent run knobs (`AGENT_SELFTEST`, `AGENT_STRACE`, `AGENT_EXEC`, budgets `AGENT_MAX_*`/`AGENT_RPM`/`AGENT_MODELS`, `JAIL=0`) are documented at the top of `scripts/run-agent.sh`.
 
 ### Tests
 
@@ -37,17 +37,17 @@ PYTHONDONTWRITEBYTECODE=1 python3 -I tests/tool-shell-test.py      # compiles gu
 PYTHONDONTWRITEBYTECODE=1 python3 -I tests/jail-policy-test.py    # static: the host-side hardening in the shell scripts stays in place
 PYTHONDONTWRITEBYTECODE=1 python3 -I tests/invisible-chars-test.py # no literal bidi/zero-width characters anywhere
 PYTHONDONTWRITEBYTECODE=1 python3 -I tests/signed-sums-test.py     # scripts/signed-sums.py: hash from the signed text only, bad signature fatal
-shellcheck -x -P SCRIPTDIR --severity=warning scripts/*.sh scripts/lean-agent-jail guest/*.sh
+shellcheck -x -P SCRIPTDIR --severity=warning scripts/*.sh scripts/supermax-agent-jail guest/*.sh
 ```
 
 CI (`.github/workflows/build.yml`) has two jobs: `kernel` (`make fetch config build check syscalls`) and `checks` (the tests above, shellcheck, pyflakes, cppcheck, and the guest C built with the images' `gcc -static -Wall -Wextra -Werror`). Write any invisible or bidi character as a `\uXXXX` escape, never literally. **No boot test runs in CI:** `make test` / `make agent-test` need KVM and Firecracker and must be run by hand for guest or jail changes.
 
 ## Architecture
 
-**Kernel pipeline.** `VERSION` pins everything (kernel version + sha256, Firecracker + sha256, Claude Code + sha256, kernel-hardening-checker commit, `CLANG_MIN`, base config source); `scripts/_env.sh` sources it for every script and defines shared paths (`work/`, `out/`, `bin/`), toolchain selection, distro detection and the patch-set hash. `fetch-kernel.sh` verifies the tarball and applies `patches/*.patch`; the tree records the patch-set sha256 in `.lean-kernel-patched` and `config`/`build` refuse a tree carrying a different set. `configure.sh` merges `configs/base-firecracker-x86_64-6.18.config` (upstream, unmodified) + `lean.fragment` (+ `llvm.fragment` for clang, + `vsock-only.fragment` if set), then **re-reads every fragment line and fails if Kconfig dependencies dropped any** — this is the step that matters; never weaken it. `build.sh` requires the config to stay identical to the verified one. `check.sh` runs the pinned checker; failures not listed in `configs/checker-accepted.txt` (each with a reason) fail the build.
+**Kernel pipeline.** `VERSION` pins everything (kernel version + sha256, Firecracker + sha256, Claude Code + sha256, kernel-hardening-checker commit, `CLANG_MIN`, base config source); `scripts/_env.sh` sources it for every script and defines shared paths (`work/`, `out/`, `bin/`), toolchain selection, distro detection and the patch-set hash. `fetch-kernel.sh` verifies the tarball and applies `patches/*.patch`; the tree records the patch-set sha256 in `.supermax-patched` and `config`/`build` refuse a tree carrying a different set. `configure.sh` merges `configs/base-firecracker-x86_64-6.18.config` (upstream, unmodified) + `supermax.fragment` (+ `llvm.fragment` for clang, + `vsock-only.fragment` if set), then **re-reads every fragment line and fails if Kconfig dependencies dropped any** — this is the step that matters; never weaken it. `build.sh` requires the config to stay identical to the verified one. `check.sh` runs the pinned checker; failures not listed in `configs/checker-accepted.txt` (each with a reason) fail the build.
 
 **Agent VM (layers, outside in).**
-- Host: `scripts/lean-agent-jail` (root wrapper, installed to `/usr/local/sbin` by `sudo scripts/jail-setup.sh` along with users, sudoers rule, config and the Firecracker seccomp filter from `seccomp-filter.sh`) runs Firecracker under the jailer with a uid per run, and `scripts/api-proxy.py` as user `lean-proxy`. The proxy holds the OAuth token, allowlists API paths/headers/body fields, denylists betas and anything that makes the API fetch content (server tools, MCP, URL/file sources), rejects duplicate JSON keys, re-encodes the checked body, and enforces budgets. `scripts/console-filter.py` sits between the guest serial console and the user's terminal.
+- Host: `scripts/supermax-agent-jail` (root wrapper, installed to `/usr/local/sbin` by `sudo scripts/jail-setup.sh` along with users, sudoers rule, config and the Firecracker seccomp filter from `seccomp-filter.sh`) runs Firecracker under the jailer with a uid per run, and `scripts/api-proxy.py` as user `supermax-proxy`. The proxy holds the OAuth token, allowlists API paths/headers/body fields, denylists betas and anything that makes the API fetch content (server tools, MCP, URL/file sources), rejects duplicate JSON keys, re-encodes the checked body, and enforces budgets. `scripts/console-filter.py` sits between the guest serial console and the user's terminal.
 - Guest image (`scripts/mkrootfs-agent.sh`, which also contains the guest init): read-only root, `noexec` writable mounts, pinned Claude Code, socat bridging to vsock. `guest/jail-exec.c` drops to the agent uid, sets no_new_privs, Landlock and a seccomp allowlist (traced against the pinned Claude Code version), then execs. `guest/tool-shell.c` is installed as `/bin/bash`: PR_SET_MDWE + a seccomp backstop, then the real bash. `guest/agent-selftest.sh` checks this from inside (`make agent-test`), including known gaps asserted as gaps.
 - `run-agent.sh` writes one `out/runs/<id>/` per run; `vm/vm.json.in` is the Firecracker config template.
 
@@ -59,7 +59,7 @@ CI (`.github/workflows/build.yml`) has two jobs: `kernel` (`make fetch config bu
 - Adding a line to `configs/checker-accepted.txt` is a security decision: its own commit, with a reason. Don't disable a check to get green.
 - Pin bumps in `VERSION` are single-purpose commits; produce hashes with `scripts/fetch-kernel.sh --pin`, `scripts/fetch-firecracker.sh --pin <v> --via <host>`, `scripts/mkrootfs-agent.sh --pin <v>` — never paste an unverified hash. A Claude Code bump requires a new syscall trace and a review of the proxy's field allowlist (HOWTO §6c, §9.5).
 - Patches in `patches/` must be upstream fixes with the standard header (see `patches/README.md`); delete one when `make fetch` stops applying it.
-- After changing `lean-agent-jail` or `jail-setup.sh`, the installed copy is separate: rerun `sudo scripts/jail-setup.sh`.
-- `VERSION`'s `LEAN_KERNEL_VERSION`: bump MINOR when a security boundary changes, PATCH for fixes and docs.
+- After changing `supermax-agent-jail` or `jail-setup.sh`, the installed copy is separate: rerun `sudo scripts/jail-setup.sh`.
+- `VERSION`'s `SUPERMAX_VERSION`: bump MINOR when a security boundary changes, PATCH for fixes and docs.
 - Never commit or publish `out/`, `out-*/`, `work/`, `bin/`, or any kernel binary: the RANDSTRUCT seed/layout leaks with them (this is also why CI publishes nothing).
 - The repo is public, so a push publishes immediately; `main` is protected (PR required, `kernel` and `checks` must pass, no force pushes): work on a topic branch and open a PR. Merge single-purpose commits with a merge commit, not a squash, and never delete the base branch of a stacked PR before retargeting it (docs/GIT-WORKFLOW.md, section 3). Commit messages for security-relevant changes are prefixed with the component (`api-proxy:`, `jail:`, `console-filter:`, `kernel:`, `ci:`, `docs:`) and say which boundary changed and why.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared environment for lean-kernel scripts. Source, don't execute.
+# Shared environment for supermax scripts. Source, don't execute.
 # Variables set here are read by the scripts that source this file, which shellcheck can't see from here.
 # shellcheck disable=SC2034
 set -euo pipefail
@@ -9,8 +9,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 set -a; source "$ROOT/VERSION"; set +a
 
 WORK="$ROOT/work"
-# LEAN_OUT=<dir> builds somewhere other than out/ (e.g. a second profile: VSOCK_ONLY=1 LEAN_OUT=$PWD/out-vsock).
-OUT="${LEAN_OUT:-$ROOT/out}"
+# SUPERMAX_OUT=<dir> builds somewhere other than out/ (e.g. a second profile: VSOCK_ONLY=1 SUPERMAX_OUT=$PWD/out-vsock).
+OUT="${SUPERMAX_OUT:-$ROOT/out}"
 BIN="$ROOT/bin"
 SRC="$WORK/linux-$KERNEL_VERSION"
 FC="$BIN/release-$FIRECRACKER_VERSION-x86_64/firecracker-$FIRECRACKER_VERSION-x86_64"
@@ -19,10 +19,10 @@ JOBS="${JOBS:-$(nproc)}"
 # LLVM=1 (default) builds with clang + lld and adds llvm.fragment (CFI, RANDSTRUCT, KSTACK_ERASE).
 # LLVM=0 is the gcc build, which has none of those. Debian installs versioned LLVMs
 # (/usr/lib/llvm-N/bin) without unversioned clang/ld.lld on PATH, so use the newest one that has both;
-# LEAN_LLVM_DIR=<dir with clang and ld.lld> picks one explicitly. The RHEL family has them on PATH.
+# SUPERMAX_LLVM_DIR=<dir with clang and ld.lld> picks one explicitly. The RHEL family has them on PATH.
 LLVM="${LLVM:-1}"
 MAKE_TOOLCHAIN=()
-LLVM_DIR="${LEAN_LLVM_DIR:-}"
+LLVM_DIR="${SUPERMAX_LLVM_DIR:-}"
 [[ -n "$LLVM_DIR" ]] && LLVM_DIR="${LLVM_DIR%/}/"
 if [[ "$LLVM" == "1" ]]; then
   if [[ -z "$LLVM_DIR" ]]; then
@@ -46,21 +46,21 @@ require_clang() {
 
 # Kernel patches: patches/*.patch, applied by make fetch in name order right after extraction (see
 # patches/README.md). PATCHSET identifies the set; the tree records the set it carries in
-# .lean-kernel-patched, and make config / make build refuse a tree whose set is not the current one.
+# .supermax-patched, and make config / make build refuse a tree whose set is not the current one.
 PATCHES=()
 for _p in "$ROOT"/patches/*.patch; do [[ -f "$_p" ]] && PATCHES+=("$_p"); done; unset _p
 PATCHSET="$( { for _p in "${PATCHES[@]}"; do cat "$_p"; done; } | sha256sum | cut -d' ' -f1)"
 require_patched() {
-  local m="$SRC/.lean-kernel-patched"
+  local m="$SRC/.supermax-patched"
   [[ -f "$m" && "$(cat "$m")" == "$PATCHSET" ]] \
     || die "kernel source at $SRC does not carry the current patch set (${#PATCHES[@]} in patches/); run make fetch"
 }
 
 # Host distro family, decided before anything else runs: debian (Debian, Ubuntu, ...) or rhel (RHEL,
 # Fedora, CentOS Stream, Rocky, Alma, ...). It picks the package tool, the package-presence check and the
-# package names the scripts print. Detection reads /etc/os-release (ID, then ID_LIKE); LEAN_DISTRO=debian|rhel
+# package names the scripts print. Detection reads /etc/os-release (ID, then ID_LIKE); SUPERMAX_DISTRO=debian|rhel
 # overrides it. Anything else stops here: the scripts have only been exercised on these two families.
-DISTRO_FAMILY="${LEAN_DISTRO:-}"
+DISTRO_FAMILY="${SUPERMAX_DISTRO:-}"
 DISTRO_NAME="unknown"
 if [[ -r /etc/os-release ]]; then
   DISTRO_NAME="$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-${ID:-unknown}}")"
@@ -79,8 +79,8 @@ fi
 case "$DISTRO_FAMILY" in
   debian) PKG_INSTALL="sudo apt install"; pkg_installed() { dpkg -s "$1" >/dev/null 2>&1; } ;;
   rhel)   PKG_INSTALL="sudo dnf install"; pkg_installed() { rpm -q "$1" >/dev/null 2>&1; } ;;
-  *) echo "error: unsupported or undetected distro ($DISTRO_NAME); lean-kernel supports Debian and RHEL families." >&2
-     echo "       set LEAN_DISTRO=debian or LEAN_DISTRO=rhel to force one (see make distro)" >&2
+  *) echo "error: unsupported or undetected distro ($DISTRO_NAME); supermax supports Debian and RHEL families." >&2
+     echo "       set SUPERMAX_DISTRO=debian or SUPERMAX_DISTRO=rhel to force one (see make distro)" >&2
      exit 1 ;;
 esac
 # pkg DEBIAN_NAME RHEL_NAME: the package name for this host's family (the same name when only one is given).

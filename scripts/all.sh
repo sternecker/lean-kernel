@@ -11,8 +11,8 @@
 #   scripts/all.sh --no-agent      stop after the kernel steps (no agent image, no agent self-test)
 #
 # Settings the steps read pass straight through: LLVM=0 (gcc build), JAIL=0 (agent-test unjailed),
-# LEAN_OUT, JOBS. `make deps` only reports missing packages; here a missing package fails the run.
-# agent-test runs jailed by default: after editing scripts/lean-agent-jail, rerun
+# SUPERMAX_OUT, JOBS. `make deps` only reports missing packages; here a missing package fails the run.
+# agent-test runs jailed by default: after editing scripts/supermax-agent-jail, rerun
 # `sudo scripts/jail-setup.sh` first, or the run stops there with that instruction.
 source "$(dirname "$0")/_env.sh"
 
@@ -68,7 +68,7 @@ fi
 if [[ $vsock == 1 ]]; then
   # The vsock-only kernel has no TCP/IP, so the agent image (which needs loopback) isn't built for it.
   for step in config build check test; do
-    run_step "vsock: $step" env VSOCK_ONLY=1 LEAN_OUT="$ROOT/out-vsock" make -s -C "$ROOT" "$step"
+    run_step "vsock: $step" env VSOCK_ONLY=1 SUPERMAX_OUT="$ROOT/out-vsock" make -s -C "$ROOT" "$step"
   done
 fi
 summary

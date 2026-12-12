@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The seccomp filter Firecracker runs under: the release's own filter, tightened, compiled with the
 # release's own seccompiler. Every launch passes it (--seccomp-filter): run.sh, test.sh, run-agent.sh, and
-# the jail (jail-setup.sh builds a root-owned copy into /usr/local/lib/lean-agent).
+# the jail (jail-setup.sh builds a root-owned copy into /usr/local/lib/supermax-agent).
 #
 #   scripts/seccomp-filter.sh [OUT.bpf]      default out/seccomp-filter.bpf; the edited JSON lands next to it
 #   SECCOMP_SRC=<dir>                        where the release's seccomp-filter-<v>.json and seccompiler-bin-<v>

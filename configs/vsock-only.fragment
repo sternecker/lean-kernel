@@ -1,4 +1,4 @@
-# vsock-only.fragment: applied after lean.fragment when VSOCK_ONLY=1.
+# vsock-only.fragment: applied after supermax.fragment when VSOCK_ONLY=1.
 # The guest's only channel out is AF_VSOCK to the host proxy (CID 2). No IP at all.
 # Tools must open vsock themselves, or go through an AF_UNIX -> vsock shim in the guest
 # (socat UNIX-LISTEN:/run/egress.sock,fork VSOCK-CONNECT:2:8080). A loopback TCP shim

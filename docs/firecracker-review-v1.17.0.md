@@ -35,7 +35,7 @@ descriptor fields are read once (no double fetch in the queue/iovec layer). The 
 weaknesses once the VMM is compromised, guest-triggerable crashes or stalls of the guest's own VMM, and
 small information leaks.
 
-Three findings matter for this deployment (`scripts/lean-agent-jail`, `vm/vm.json.in`: virtio-block,
+Three findings matter for this deployment (`scripts/supermax-agent-jail`, `vm/vm.json.in`: virtio-block,
 vsock, serial, MMIO transport, no net device by default, no balloon, no snapshots, no virtio-mem):
 
 | # | Severity | Finding | Applies here |
@@ -64,7 +64,7 @@ upstream documents as not production ready, yet the shipped filter always allows
 Scenario: a guest that has escaped into the vmm thread uses `IORING_OP_SOCKET(AF_INET)` plus `CONNECT`
 and `SEND` for arbitrary egress from the jail's network namespace, or targets an io_uring kernel bug.
 
-Here: `lean-agent-jail` passes `--netns` (a per-run namespace whose only route is the proxy), so the socket
+Here: `supermax-agent-jail` passes `--netns` (a per-run namespace whose only route is the proxy), so the socket
 reach is bounded to that namespace, but the filesystem opcodes and the kernel surface remain. The Debian 13
 host has `kernel.io_uring_disabled=0`; CentOS Stream 10 has 2 (fully disabled), which closes this there.
 
@@ -73,7 +73,7 @@ Fix, operator side, both recommended:
 2. A custom filter: the release tarball ships `seccomp-filter-v1.17.0-x86_64.json` and
    `seccompiler-bin-v1.17.0-x86_64` (in `bin/release-v1.17.0-x86_64/`). Remove the four io_uring entries,
    compile with seccompiler-bin, place the `.bpf` in the chroot at `jail-setup`, and add
-   `--seccomp-filter <file>` to the firecracker arguments in `lean-agent-jail`. The Async engine is not used
+   `--seccomp-filter <file>` to the firecracker arguments in `supermax-agent-jail`. The Async engine is not used
    here, so nothing breaks.
 Upstream: gate the io_uring rules on the Async engine, or drop them from the default filter.
 
@@ -138,7 +138,7 @@ signal. Fix: `kill_process` as default action in a custom filter (combine with A
 All three thread filters allow `open` with any flags; `jailer/src/env.rs:65, 476-488` chowns `/`, `/dev`,
 `/dev/net`, `/run` of the jail to the jail uid. A compromised VMM can create or modify any file inside the
 jail (logs, config, writable images) and fill the host filesystem unless `--resource-limit fsize=` is set.
-Here: `lean-agent-jail` passes `fsize=$FSIZE_MAX` and `no-file=1024`, so disk use is bounded.
+Here: `supermax-agent-jail` passes `fsize=$FSIZE_MAX` and `no-file=1024`, so disk use is bounded.
 
 ### I. Jailer accepts `--uid 0` / `--gid 0` (low). Not applicable: the wrapper allocates a dedicated uid per run.
 
@@ -148,7 +148,7 @@ Here: `lean-agent-jail` passes `fsize=$FSIZE_MAX` and `no-file=1024`, so disk us
 
 `env.rs:651-653` joins a netns only if given; the filter allows `socket(AF_UNIX, SOCK_STREAM)`, `connect`
 with no conditions, `sendmsg` (SCM_RIGHTS), and `ioctl(TUNSETIFF)`. Abstract sockets are scoped by network
-namespace, not mount namespace. Here `--netns /run/netns/lean-<id>` is always passed, which also bounds A.
+namespace, not mount namespace. Here `--netns /run/netns/supermax-<id>` is always passed, which also bounds A.
 
 ### K. virtio-mem: an unplugged slot is `PROT_NONE` but still inside `GuestMemoryMmap` (medium). Not applicable.
 
@@ -244,9 +244,9 @@ and sends SHUTDOWN although the host socket is open. The guest can only hurt its
 
 | Recommendation | Here |
 |---|---|
-| Run under the jailer, dedicated uid/gid per VM | yes: `lean-agent-jail`, a uid per run from `FC_UID_BASE` |
-| Jailer paths not writable by unprivileged users | yes: `/srv/lean-agent`, root-owned, checked by `--check` |
-| Network namespace per VM | yes: `--netns /run/netns/lean-<id>` |
+| Run under the jailer, dedicated uid/gid per VM | yes: `supermax-agent-jail`, a uid per run from `FC_UID_BASE` |
+| Jailer paths not writable by unprivileged users | yes: `/srv/supermax-agent`, root-owned, checked by `--check` |
+| Network namespace per VM | yes: `--netns /run/netns/supermax-<id>` |
 | cgroups and resource limits | yes: memory, pids, cpu via cgroup v2; `no-file=1024`, `fsize` |
 | Default seccomp filter, no `--seccomp-filter` | default used; this review recommends a custom one without io_uring (A) |
 | 8250 serial disabled in production, or rate limited | enabled: it is the agent console. Output is bounded by `console-filter.py` and the `"| "` prefixing in headless mode; stdout goes to a terminal or log, not an unbounded buffer |
@@ -258,15 +258,15 @@ and sends SHUTDOWN although the host socket is open. The guest can only hurt its
 ## Recommended actions, in order
 
 1. Compile a seccomp filter without the io_uring entries at `jail-setup` time and pass `--seccomp-filter`
-   through `lean-agent-jail`; set `kernel.io_uring_disabled=2` on the Debian host as well (A). Consider
+   through `supermax-agent-jail`; set `kernel.io_uring_disabled=2` on the Debian host as well (A). Consider
    `default_action: kill_process` in the same custom filter (G).
    Done 2026-11-07: `scripts/seccomp-filter.sh` builds the filter from the release's JSON with its
-   seccompiler; every launch (`run.sh`, `test.sh`, `run-agent.sh`, `lean-agent-jail`) passes it;
-   `jail-setup.sh` installs a root-owned copy; `lean-agent-jail --check` reports the io_uring sysctl.
+   seccompiler; every launch (`run.sh`, `test.sh`, `run-agent.sh`, `supermax-agent-jail`) passes it;
+   `jail-setup.sh` installs a root-owned copy; `supermax-agent-jail --check` reports the io_uring sysctl.
    The sysctl itself is a host decision and is reported, not set.
 2. `request_queue_size = 128` on the proxy's `Server` class (B). Done 2026-11-07.
 3. Decide on swap and SMT on the Debian host (production guidance); both are host-level changes.
-   `lean-agent-jail --check` now shows swap, SMT and KSM state.
+   `supermax-agent-jail --check` now shows swap, SMT and KSM state.
 4. An ops-rate limiter on the scratch drive bounds flush loops (E); not urgent. Not done: it needs guest
    root first (jail-exec denies the agent raw block access), only costs the guest its own VMM thread,
    and a limiter tight enough to matter would throttle legitimate scratch I/O.

@@ -1,6 +1,6 @@
 # Security policy
 
-lean-kernel AI JAIL is a jail for AI agents: a hardened guest kernel configuration, a root-run host
+supermax AI JAIL is a jail for AI agents: a hardened guest kernel configuration, a root-run host
 jail around Firecracker, and a credential-holding API proxy, so that an untrusted agent runs in its own
 microVM with nothing of yours inside it. "Jail" is meant in the chroot and FreeBSD sense (a boundary the
 kernel enforces), not as a guarantee; README "Threat model, stated plainly" lists what the jail does and
@@ -14,14 +14,14 @@ issue is published the moment it is filed.
 
 Report privately through GitHub's private vulnerability reporting, which is enabled for this repository:
 
-- https://github.com/sternecker/lean-kernel/security/advisories/new
+- https://github.com/sternecker/supermax/security/advisories/new
 
 Include, as far as you have it:
 
 1. The output of `make version` (this repo's version, the commit, and every pin), or the tag/commit you
    tested. Without it, assume the report is against the tip of `main`.
 2. Which boundary is crossed: guest kernel, `jail-exec`/`tool-shell` (seccomp, Landlock, W^X),
-   `api-proxy.py` (credential, egress policy, budgets), `lean-agent-jail`/`jail-setup.sh` (root on the
+   `api-proxy.py` (credential, egress policy, budgets), `supermax-agent-jail`/`jail-setup.sh` (root on the
    host), `console-filter.py` (bytes reaching your terminal), the config fragments or the checker's
    accepted list.
 3. Steps to reproduce: the config profile (`LLVM=0/1`, `VSOCK_ONLY=0/1`), the host distro, and a probe
@@ -49,7 +49,7 @@ section 9.5). Examples:
 - Reaching the credential or anything beyond the API through `api-proxy.py`: a header or body field the
   allowlist should refuse, a way to make Anthropic's servers fetch content, a budget that can be exceeded,
   a path other than the two it forwards.
-- Privilege on the host: `lean-agent-jail` or `jail-setup.sh` doing something as root that the
+- Privilege on the host: `supermax-agent-jail` or `jail-setup.sh` doing something as root that the
   invoking user could not, the sudoers rule being wider than the wrapper, the seccomp filter for
   Firecracker being weaker than the release's own minus io_uring.
 - A guest reaching your terminal: a control sequence that `console-filter.py` lets through and that acts
@@ -84,7 +84,7 @@ project's to change.
 
 ## Supported versions
 
-There is one supported line: the tip of `main`, and the most recent tag `v<LEAN_KERNEL_VERSION>` cut from
+There is one supported line: the tip of `main`, and the most recent tag `v<SUPERMAX_VERSION>` cut from
 it. Older tags receive no fixes; rebuild from `main`. The pinned kernel is a longterm series whose point
 releases this project tracks on the cadence in README "Cadence"; a report against a kernel version older
 than the pin in `VERSION` should first be reproduced on the pinned one.

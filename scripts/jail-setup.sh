@@ -1,46 +1,46 @@
 #!/usr/bin/env bash
 # One-time host setup for running the agent VM under Firecracker's jailer. Run it yourself:
 #
-#   sudo scripts/jail-setup.sh            install, or update after editing scripts/lean-agent-jail
+#   sudo scripts/jail-setup.sh            install, or update after editing scripts/supermax-agent-jail
 #   sudo scripts/jail-setup.sh uninstall  remove everything it installed
 #
 # What it changes on the host:
-#   users      lean-proxy (runs the API proxy): system user, no home, no shell, no password.
+#   users      supermax-proxy (runs the API proxy): system user, no home, no shell, no password.
 #              Firecracker runs as a uid of its own per run (FC_UID_BASE.. in the conf, no passwd entry),
-#              claimed under /run/lean-agent/uids. An older install's lean-fc user is removed.
-#   files      /usr/local/lib/lean-agent/{jailer,firecracker}  root-owned copies from the release
+#              claimed under /run/supermax-agent/uids. An older install's lean-fc user is removed.
+#   files      /usr/local/lib/supermax-agent/{jailer,firecracker}  root-owned copies from the release
 #                tarball, re-verified against FIRECRACKER_SHA256 in VERSION. Root never runs the
 #                copies in bin/, which the repo owner can write: it hashes and unpacks a root-owned copy.
 #                What it does run from this checkout is VERSION (sourced) and scripts/seccomp-filter.sh,
 #                which the owner can write: run the installer from a checkout you trust, as with any sudo script.
-#              /usr/local/lib/lean-agent/seccomp-filter.{bpf,json}  Firecracker's seccomp filter: the
+#              /usr/local/lib/supermax-agent/seccomp-filter.{bpf,json}  Firecracker's seccomp filter: the
 #                release's own minus io_uring, default kill_process (scripts/seccomp-filter.sh), compiled
 #                here from the verified tarball's JSON with its seccompiler
-#              /usr/local/sbin/lean-agent-jail                 root-owned copy of scripts/lean-agent-jail
-#              /etc/lean-agent.conf                            owner, paths, cgroup limits
-#              /etc/sudoers.d/lean-agent                       lets OWNER run exactly
-#                                                              /usr/local/sbin/lean-agent-jail without a password
-#              /srv/lean-agent                                 per-run chroots (created and removed per run)
-#   firewall   nftables table inet lean_agent, created by the first run: uid lean-proxy may open TCP 443
+#              /usr/local/sbin/supermax-agent-jail                 root-owned copy of scripts/supermax-agent-jail
+#              /etc/supermax-agent.conf                            owner, paths, cgroup limits
+#              /etc/sudoers.d/supermax-agent                       lets OWNER run exactly
+#                                                              /usr/local/sbin/supermax-agent-jail without a password
+#              /srv/supermax-agent                                 per-run chroots (created and removed per run)
+#   firewall   nftables table inet supermax_agent, created by the first run: uid supermax-proxy may open TCP 443
 #              to api.anthropic.com's addresses and nothing else
 set -euo pipefail
 [[ $EUID -eq 0 ]] || { echo "run with sudo: sudo $0 ${*:-}" >&2; exit 1; }
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OWNER="${SUDO_USER:-}"
 [[ -n "$OWNER" && "$OWNER" != root ]] || { echo "run with sudo from your own account" >&2; exit 1; }
-LIB=/usr/local/lib/lean-agent
-WRAPPER=/usr/local/sbin/lean-agent-jail
-CONF=/etc/lean-agent.conf
-SUDOERS=/etc/sudoers.d/lean-agent
+LIB=/usr/local/lib/supermax-agent
+WRAPPER=/usr/local/sbin/supermax-agent-jail
+CONF=/etc/supermax-agent.conf
+SUDOERS=/etc/sudoers.d/supermax-agent
 
 if [[ "${1:-install}" == uninstall ]]; then
   rm -f "$WRAPPER" "$SUDOERS" "$CONF"
   rm -f "$LIB/jailer" "$LIB/firecracker" "$LIB/seccomp-filter.bpf" "$LIB/seccomp-filter.json"; rmdir "$LIB" 2>/dev/null || true
-  rmdir /srv/lean-agent/firecracker /srv/lean-agent 2>/dev/null || true
-  rmdir /sys/fs/cgroup/lean-agent 2>/dev/null || true
-  rm -f /run/lean-agent/uids/.lock; rmdir /run/lean-agent/uids /run/lean-agent 2>/dev/null || true
-  command -v nft >/dev/null && nft delete table inet lean_agent 2>/dev/null || true
-  for u in lean-fc lean-proxy; do getent passwd "$u" >/dev/null && userdel "$u"; done
+  rmdir /srv/supermax-agent/firecracker /srv/supermax-agent 2>/dev/null || true
+  rmdir /sys/fs/cgroup/supermax-agent 2>/dev/null || true
+  rm -f /run/supermax-agent/uids/.lock; rmdir /run/supermax-agent/uids /run/supermax-agent 2>/dev/null || true
+  command -v nft >/dev/null && nft delete table inet supermax_agent 2>/dev/null || true
+  for u in lean-fc supermax-proxy; do getent passwd "$u" >/dev/null && userdel "$u"; done
   echo "uninstalled"
   exit 0
 fi
@@ -64,8 +64,8 @@ echo "firecracker tarball: $srcname (sha256 ok, checked on a root-owned copy)"
 
 # lean-fc ran Firecracker before it got a uid per run; nothing uses it now.
 if getent passwd lean-fc >/dev/null; then userdel lean-fc; fi
-getent passwd lean-proxy >/dev/null || useradd --system --user-group --no-create-home \
-  --home-dir /nonexistent --shell /usr/sbin/nologin --comment "lean-kernel agent jail" lean-proxy
+getent passwd supermax-proxy >/dev/null || useradd --system --user-group --no-create-home \
+  --home-dir /nonexistent --shell /usr/sbin/nologin --comment "supermax agent jail" supermax-proxy
 
 tar xzf "$tgz" -C "$tmp"
 rel="$tmp/release-$FIRECRACKER_VERSION-x86_64"
@@ -73,19 +73,19 @@ install -d -o root -g root -m 0755 "$LIB"
 install -o root -g root -m 0755 "$rel/jailer-$FIRECRACKER_VERSION-x86_64" "$LIB/jailer"
 install -o root -g root -m 0755 "$rel/firecracker-$FIRECRACKER_VERSION-x86_64" "$LIB/firecracker"
 # Firecracker's seccomp filter, from the verified tarball's JSON and seccompiler (never from bin/):
-# docs/firecracker-review-v1.17.0.md A and G. lean-agent-jail copies it into every chroot.
+# docs/firecracker-review-v1.17.0.md A and G. supermax-agent-jail copies it into every chroot.
 SECCOMP_SRC="$rel" "$ROOT/scripts/seccomp-filter.sh" "$tmp/seccomp-filter.bpf"
 install -o root -g root -m 0644 "$tmp/seccomp-filter.bpf" "$LIB/seccomp-filter.bpf"
 install -o root -g root -m 0644 "$tmp/seccomp-filter.json" "$LIB/seccomp-filter.json"
-install -o root -g root -m 0755 "$ROOT/scripts/lean-agent-jail" "$WRAPPER"
+install -o root -g root -m 0755 "$ROOT/scripts/supermax-agent-jail" "$WRAPPER"
 
 home="$(getent passwd "$OWNER" | cut -d: -f6)"
 cat > "$tmp/conf" <<EOF
-# Written by scripts/jail-setup.sh. Root-owned: lean-agent-jail refuses to run otherwise.
+# Written by scripts/jail-setup.sh. Root-owned: supermax-agent-jail refuses to run otherwise.
 OWNER=$(printf %q "$OWNER")
 REPO=$(printf %q "$ROOT")
 OUT=$(printf %q "$ROOT/out")
-TOKEN_FILE=$(printf %q "$home/.config/lean-kernel/oauth-token")
+TOKEN_FILE=$(printf %q "$home/.config/supermax/oauth-token")
 # Per-VM cgroup v2 limits. The guest has 2 GiB and 2 vCPUs; this caps the whole Firecracker process.
 CGROUPS=1
 # Firecracker gets one uid per run from FC_UID_BASE .. FC_UID_BASE+FC_UID_COUNT-1 (no passwd entries).
@@ -102,7 +102,7 @@ printf '%s ALL=(root) NOPASSWD: %s\n' "$OWNER" "$WRAPPER" > "$tmp/sudoers"
 visudo -cqf "$tmp/sudoers" || { echo "generated sudoers rule failed visudo" >&2; exit 1; }
 install -o root -g root -m 0440 "$tmp/sudoers" "$SUDOERS"
 
-install -d -o root -g root -m 0711 /srv/lean-agent /srv/lean-agent/firecracker
+install -d -o root -g root -m 0711 /srv/supermax-agent /srv/supermax-agent/firecracker
 
 echo "installed. Checking:"
 SUDO_USER="$OWNER" "$WRAPPER" --check

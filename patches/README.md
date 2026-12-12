@@ -2,7 +2,7 @@
 
 `make fetch` applies every `*.patch` here, in name order, to the freshly extracted pinned tarball
 (`scripts/fetch-kernel.sh`). The tree records the sha256 of the set it carries in
-`work/linux-<version>/.lean-kernel-patched`; `make config` and `make build` refuse a tree whose set is not
+`work/linux-<version>/.supermax-patched`; `make config` and `make build` refuse a tree whose set is not
 the current one, and `make fetch` re-extracts a tree that carries another set instead of patching on top.
 GNU `patch` applies them, or `git apply` when `patch` is not installed (RHEL 10's default).
 
