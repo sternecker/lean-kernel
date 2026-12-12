@@ -56,6 +56,15 @@ QWEN_MODEL_REPO=Qwen/Qwen3-4B-GGUF
 QWEN_MODEL_REV=bc640142c66e1fdd12af0bd68f40445458f3869b
 QWEN_MODEL_FILE=Qwen3-4B-Q4_K_M.gguf
 QWEN_MODEL_SHA256=7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5
+# The Rust agent VM (AGENT_PROFILE=rust: make rust-rootfs, make rust): the agent image plus a Rust toolchain,
+# rust-lang.org's standalone tarball for x86_64-unknown-linux-gnu. RUST_SIGNING_KEY is the fingerprint of the
+# Rust release key (rust-key@rust-lang.org), which signs every release tarball; scripts/fetch-rust.sh --pin
+# <version> prints the two lines below only under a good signature by it. Compare the fingerprint with
+# rust-lang.org's "Other installation methods" page before changing it. The C compiler and linker in that image
+# are the build host's own packages, like bash and socat, and are not pinned here.
+RUST_SIGNING_KEY=108F66205EAEB0AAA8DD5E1C85AB96E6FA1BE5FE
+RUST_VERSION=1.100.1
+RUST_SHA256=cf0d1dc00dbccc0bc63ec0bdb3da8bafe3e969cb3fbfa36dc5e6205467a50fea
 # kernel-hardening-checker, pinned: make check runs it, so it's code from the network running as you.
 # Bump deliberately: review the diff, set the new commit, rerun make check.
 KHC_URL=https://github.com/a13xp0p0v/kernel-hardening-checker
