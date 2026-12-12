@@ -9,10 +9,11 @@ Working on the development host:
 - The kernel (`linux-6.18.67`, pinned and sha256-verified) configures, builds and passes `make check` and
   `make test` in the default profile (`out/`); `agent-test` passes with Claude Code 2.1.346 (run with `JAIL=0`;
   rerun it jailed after `sudo scripts/jail-setup.sh`). The vsock-only profile (`out-vsock/`, `scripts/all.sh --vsock`)
-  was last run on 6.18.60 and has not been redone on 6.18.67. The syscall allowlist was traced against Claude Code
-  2.1.316 and has not been retraced for 2.1.330 or 2.1.346 (6c). For 2.1.346 the request side was checked without
-  a live session: against a local server, one tool turn sent the same fields, headers, betas and tool list as
-  2.1.330, and the proxy's header and body policy passed it with no unlisted block type.
+  was last run on 6.18.60 and has not been redone on 6.18.67. The syscall allowlist was retraced with Claude Code
+  2.1.346 on 2026-12-12 (6c; one headless task using Bash, Read, Edit and Write, run with `JAIL=0`) and needed no
+  change: every syscall the agent made is on it, apart from the two refusals 6c lists. The proxy logged no
+  unlisted content block type in that session. Against a local server, one tool turn of 2.1.346 sent the same
+  fields, headers, betas and tool list as 2.1.330.
 - The agent VM (9.5) runs Claude Code jailed: Firecracker under the jailer with a uid per run, the API proxy as
   `lean-proxy`, the credential outside the VM. `make agent-test` passes 32 checks (one of them records a known gap: in-process JIT works).
 
@@ -252,8 +253,11 @@ make agent-rootfs                                                    # rebuild w
 ```
 (Without the jail installed yet, add `JAIL=0`; see 9.5.)
 
-`make agent` prints what the jail refused after each headless run. Expect one `syscall=435` (`clone3`, by design)
-and one `syscall=41` (a `socket()` call from Claude Code, almost certainly netlink, which it doesn't need).
+`make agent` prints what the jail refused after each headless run. With Claude Code 2.1.346 expect `syscall=435`
+(`clone3`, by design, once per process that starts a thread or child: three in the trace) and one `syscall=135`
+(`personality`, once at startup). `personality` is not on the allowlist on purpose: it can turn off address space
+randomisation and make readable memory executable for the caller, and the session runs without it. Earlier
+versions also showed one `syscall=41` (a `socket()` call, almost certainly netlink); 2.1.346 did not.
 
 ## 7. Networking (optional, sudo)
 
