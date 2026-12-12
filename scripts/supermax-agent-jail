@@ -7,6 +7,11 @@
 #   sudo supermax-agent-jail --check                 verify the installation, start nothing
 #   sudo supermax-agent-jail run=ID [max-requests=N] [max-input-tokens=N] [max-output-tokens=N] [rpm=N] [models=LIST]
 #                        [block-types=log|enforce]
+#                        [profile=agent|rust] [crates-max-requests=N] [crates-max-mb=N] [crates-rpm=N]
+#
+# profile=rust (AGENT_PROFILE=rust scripts/run-agent.sh) boots rootfs-rust.ext4 instead of rootfs-agent.ext4,
+# under the cgroup limits RUST_MEM_MAX and RUST_CPU_MAX, and starts a second proxy for it: REPO/scripts/
+# crates-proxy.py as user supermax-crates, on vsock port 8081. See "crates proxy" below.
 #
 # Inputs come from OUT (from /etc/supermax-agent.conf), prepared by run-agent.sh as OWNER: bzImage and
 # rootfs-agent.ext4 from OUT, and from the run's own directory OUT/runs/ID (so runs can overlap):
@@ -31,6 +36,12 @@
 #     Egress: root resolves api.anthropic.com, hands the addresses to the proxy (which then needs no
 #     DNS), and nftables (table inet supermax_agent) lets uid supermax-proxy open TCP 443 to those addresses
 #     only; everything else it sends is rejected.
+#   crates proxy (profile=rust only): uid supermax-crates, confined like the API proxy (no groups, no capabilities,
+#     no_new_privs, its own cgroup with the proxy's limits, Landlock required), and with no token: it holds
+#     no credential. Egress: root resolves index.crates.io and static.crates.io, hands the proxy each host's
+#     addresses, and nftables (table inet supermax_crates) lets uid supermax-crates open TCP 443 to those addresses
+#     only. It is a different uid from supermax-proxy on purpose: neither can signal or trace the other, and the
+#     process that parses what crates.io sends back is not the one that holds the API token.
 #   Firecracker: also a file size limit (it only ever writes into the fixed-size scratch drive). It never
 #     holds the caller's terminal: stdin is a pipe fed by a relay (cat, as OWNER) reading the wrapper's
 #     stdin, stderr goes to OUT/runs/ID/firecracker.log as OWNER, and stdout is the caller's (the console
@@ -47,6 +58,8 @@ CONF=/etc/supermax-agent.conf
 CG_PARENT=supermax-agent
 UPSTREAM=api.anthropic.com
 NFT_TABLE=supermax_agent
+CRATES_HOSTS=(index.crates.io static.crates.io)
+NFT_CRATES_TABLE=supermax_crates
 
 die() { echo "supermax-agent-jail: $*" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || die "run through sudo"
@@ -56,7 +69,7 @@ die() { echo "supermax-agent-jail: $*" >&2; exit 1; }
 # but that is a sudoers default this script should not depend on (a SETENV tag, env_keep, !env_reset), and the
 # optional ones below ($CONF does not have to set them) would otherwise be the caller's to choose.
 unset OWNER REPO OUT TOKEN_FILE MEM_MAX PIDS_MAX CPU_MAX CGROUPS FC_UID_BASE FC_UID_COUNT \
-      PROXY_MEM_MAX PROXY_PIDS_MAX PROXY_CPU_MAX
+      PROXY_MEM_MAX PROXY_PIDS_MAX PROXY_CPU_MAX RUST_MEM_MAX RUST_CPU_MAX
 # shellcheck disable=SC1090
 source "$CONF"   # OWNER REPO OUT TOKEN_FILE MEM_MAX PIDS_MAX CPU_MAX CGROUPS
 for v in OWNER REPO OUT TOKEN_FILE; do [[ -n "${!v:-}" ]] || die "$CONF does not set $v; rerun scripts/jail-setup.sh"; done
@@ -106,7 +119,7 @@ reap_stale() {
     pid="${BASH_REMATCH[1]}"
     [[ -r "/proc/$pid/cmdline" ]] && tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q supermax-agent-jail && continue
     echo "supermax-agent-jail: reaping stale run $id" >&2
-    for cg in "/sys/fs/cgroup/$CG_PARENT/$id" "/sys/fs/cgroup/$CG_PARENT/$id-proxy"; do
+    for cg in "/sys/fs/cgroup/$CG_PARENT/$id" "/sys/fs/cgroup/$CG_PARENT/$id-proxy" "/sys/fs/cgroup/$CG_PARENT/$id-crates"; do
       [[ -f "$cg/cgroup.kill" ]] && echo 1 > "$cg/cgroup.kill"
     done
     u="$(stat -c %u "$d/root" 2>/dev/null || true)"
@@ -114,7 +127,7 @@ reap_stale() {
       pkill -KILL -u "$u" 2>/dev/null || true
     fi
     sleep 0.2
-    for cg in "/sys/fs/cgroup/$CG_PARENT/$id" "/sys/fs/cgroup/$CG_PARENT/$id-proxy"; do
+    for cg in "/sys/fs/cgroup/$CG_PARENT/$id" "/sys/fs/cgroup/$CG_PARENT/$id-proxy" "/sys/fs/cgroup/$CG_PARENT/$id-crates"; do
       [[ -d "$cg" ]] && rmdir "$cg" 2>/dev/null || true
     done
     ip netns del "supermax-$id" 2>/dev/null || true
@@ -180,14 +193,54 @@ EOF
   done
 }
 
-# What supermax-proxy can reach, tested as supermax-proxy: the API on 443 yes; any other host, any DNS no.
+# Egress for supermax-crates (profile=rust): TCP 443 to the two crates.io hosts' addresses, nothing else, in a
+# table of its own so the API proxy's table and its check above stay as they are. Both chains hook output;
+# a packet must pass both, and each only judges its own uid. Sets crates_addr_args (--upstream-addr
+# HOST=ADDRESS for each) and crates_addrs.
+crates_egress_setup() {
+  command -v nft >/dev/null || die "nft not installed (apt install nftables)"
+  local crates_uid a h chain got
+  crates_uid="$(id -u supermax-crates)"
+  if ! nft list table inet "$NFT_CRATES_TABLE" >/dev/null 2>&1; then
+    nft -f - <<EOF || die "could not create the nftables crates egress table"
+table inet $NFT_CRATES_TABLE {
+  set crates4 { type ipv4_addr; flags timeout; }
+  chain output {
+    type filter hook output priority filter; policy accept;
+    meta skuid $crates_uid ip daddr @crates4 tcp dport 443 accept
+    meta skuid $crates_uid counter reject
+  }
+}
+EOF
+  fi
+  # As for the API's table: one that already exists is trusted only if it still carries these rules for
+  # today's supermax-crates uid.
+  chain="$(nft -n list chain inet "$NFT_CRATES_TABLE" output 2>/dev/null)" || die "nftables table inet $NFT_CRATES_TABLE has no output chain; remove it (nft delete table inet $NFT_CRATES_TABLE) and rerun"
+  grep -qE 'hook output' <<<"$chain" \
+    && grep -qE "skuid $crates_uid ip daddr @crates4 tcp dport 443 accept" <<<"$chain" \
+    && grep -qE "skuid $crates_uid( counter( packets [0-9]+ bytes [0-9]+)?)? reject" <<<"$chain" \
+    || die "nftables table inet $NFT_CRATES_TABLE does not hold the expected rules for uid $crates_uid; remove it (nft delete table inet $NFT_CRATES_TABLE) and rerun"
+  crates_addr_args=(); crates_addrs=()
+  for h in "${CRATES_HOSTS[@]}"; do
+    mapfile -t got < <(getent ahostsv4 "$h" | awk '{print $1}' | sort -u)
+    [[ ${#got[@]} -gt 0 ]] || die "can't resolve $h"
+    for a in "${got[@]}"; do
+      [[ "$a" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "unexpected address for $h: $a"
+      nft add element inet "$NFT_CRATES_TABLE" crates4 "{ $a timeout 1d }"
+      crates_addr_args+=(--upstream-addr "$h=$a"); crates_addrs+=("$a")
+    done
+  done
+}
+
+# What a proxy user can reach, tested as that user: its upstream on 443 yes; any other host, any DNS no.
+# egress_probe USER ADDRESS LABEL
 egress_probe() {
   local ns
   ns="$(awk '/^nameserver[ \t]+[0-9.]+$/ {print $2; exit}' /etc/resolv.conf)"
-  setpriv --reuid=supermax-proxy --regid=supermax-proxy --clear-groups --no-new-privs -- \
-    python3 -I - "${addrs[0]}" "${ns:-9.9.9.9}" <<'PY'
+  setpriv --reuid="$1" --regid="$1" --clear-groups --no-new-privs -- \
+    python3 -I - "$2" "${ns:-9.9.9.9}" "$1" "$3" <<'PY'
 import socket, sys
-api, ns = sys.argv[1], sys.argv[2]
+api, ns, user, label = sys.argv[1:]
 bad = 0
 def tcp(ip, port):
     try:
@@ -204,15 +257,15 @@ def dns(ip):
     finally:
         s.close()
 for name, got, want in [
-    (f"TCP 443 to the API ({api})", tcp(api, 443), True),
+    (f"TCP 443 to {label} ({api})", tcp(api, 443), True),
     ("TCP 443 to another host (1.1.1.1)", tcp("1.1.1.1", 443), False),
-    ("TCP 80 to the API", tcp(api, 80), False),
+    (f"TCP 80 to {label}", tcp(api, 80), False),
     (f"DNS to the host's resolver ({ns})", dns(ns), False),
     ("DNS to 9.9.9.9", dns("9.9.9.9"), False),
 ]:
     ok = (got in ("connected", "answered")) == want
     bad += not ok
-    print(f"  {'PASS' if ok else 'FAIL'} supermax-proxy {name}: {got}")
+    print(f"  {'PASS' if ok else 'FAIL'} {user} {name}: {got}")
 sys.exit(1 if bad else 0)
 PY
 }
@@ -235,7 +288,8 @@ if [[ "${1:-}" == "--check" ]]; then
     uid_claimed "$u" || uid_in_use "$u" || free=$((free + 1))
   done
   (( free > 0 )) || die "no free Firecracker uid in $FC_UID_BASE..$((FC_UID_BASE + FC_UID_COUNT - 1))"
-  echo "users:       Firecracker: a uid per run from $FC_UID_BASE ($free of $FC_UID_COUNT free), supermax-proxy $(id -u supermax-proxy):$(id -g supermax-proxy)"
+  id -u supermax-crates >/dev/null || die "user supermax-crates missing; run scripts/jail-setup.sh"
+  echo "users:       Firecracker: a uid per run from $FC_UID_BASE ($free of $FC_UID_COUNT free), supermax-proxy $(id -u supermax-proxy):$(id -g supermax-proxy), supermax-crates $(id -u supermax-crates):$(id -g supermax-crates)"
   echo "owner:       $OWNER, out $OUT"
   as_owner test -r "$TOKEN_FILE" || die "token $TOKEN_FILE not readable by $OWNER"
   echo "token:       $TOKEN_FILE (mode $(as_owner stat -c %a "$TOKEN_FILE"))"
@@ -244,6 +298,7 @@ if [[ "${1:-}" == "--check" ]]; then
     for c in memory pids cpu; do grep -qw "$c" /sys/fs/cgroup/cgroup.subtree_control || die "cgroup controller $c not enabled at the root"; done
     echo "cgroups:     v2, Firecracker memory.max=$MEM_MAX pids.max=$PIDS_MAX cpu.max=$CPU_MAX;"
     echo "             proxy memory.max=${PROXY_MEM_MAX:-$((256 * 1024 * 1024))} pids.max=${PROXY_PIDS_MAX:-32} cpu.max=${PROXY_CPU_MAX:-100000 100000}"
+    echo "             profile=rust: Firecracker memory.max=${RUST_MEM_MAX:-$((4608 * 1024 * 1024))} cpu.max=${RUST_CPU_MAX:-400000 100000}"
   else
     echo "cgroups:     off (CGROUPS=0 in $CONF)"
   fi
@@ -255,7 +310,10 @@ if [[ "${1:-}" == "--check" ]]; then
   echo "landlock:    enabled"
   egress_setup
   echo "egress:      nftables table inet $NFT_TABLE, $UPSTREAM -> ${addrs[*]}"
-  egress_probe || die "egress check failed"
+  egress_probe supermax-proxy "${addrs[0]}" "the API" || die "egress check failed"
+  crates_egress_setup
+  echo "egress:      nftables table inet $NFT_CRATES_TABLE (profile=rust), ${CRATES_HOSTS[*]} -> $(printf '%s\n' "${crates_addrs[@]}" | sort -u | tr '\n' ' ')"
+  egress_probe supermax-crates "${crates_addrs[0]}" "crates.io" || die "crates egress check failed"
   echo "check: ok"
   exit 0
 fi
@@ -263,9 +321,17 @@ fi
 # run=ID names the run directory run-agent.sh prepared; budget arguments: key=value, numbers and model
 # names only.
 proxy_args=()
+crates_args=()
+PROFILE=agent
 RUNDIR=""
 for arg in "$@"; do
   case "$arg" in
+    profile=*)
+      v="${arg#*=}"; [[ "$v" == agent || "$v" == rust ]] || die "bad profile in $arg"
+      PROFILE="$v" ;;
+    crates-max-requests=*|crates-max-mb=*|crates-rpm=*)
+      v="${arg#*=}"; [[ "$v" =~ ^[0-9]{1,12}$ ]] || die "bad number in $arg"
+      k="${arg%%=*}"; crates_args+=("--${k#crates-}" "$v") ;;
     run=*)
       v="${arg#*=}"; [[ "$v" =~ ^agent-[0-9]{8}-[0-9]{6}-[0-9]{1,10}$ ]] || die "bad run id in $arg"
       RUNDIR="$OUT/runs/$v" ;;
@@ -283,6 +349,13 @@ for arg in "$@"; do
 done
 
 [[ -n "$RUNDIR" ]] || die "run=ID is required (scripts/run-agent.sh passes it)"
+[[ "$PROFILE" == rust || ${#crates_args[@]} -eq 0 ]] || die "crates-* arguments need profile=rust"
+[[ "$PROFILE" != rust ]] || id -u supermax-crates >/dev/null 2>&1 || die "user supermax-crates missing; rerun scripts/jail-setup.sh"
+# The VM's cgroup limits: the rust profile's VM is larger (run-agent.sh: 4 GiB, 4 vCPUs by default).
+mem_max="${MEM_MAX:-}"; cpu_max="${CPU_MAX:-}"
+if [[ "$PROFILE" == rust ]]; then
+  mem_max="${RUST_MEM_MAX:-$((4608 * 1024 * 1024))}"; cpu_max="${RUST_CPU_MAX:-400000 100000}"
+fi
 as_owner test -d "$RUNDIR" -a ! -L "$RUNDIR" || die "$RUNDIR is not a directory $OWNER owns"
 # The token's real path, checked the way ssh checks its keys: the file is OWNER's and private, and no
 # directory on the way to it from / can be changed by anyone but OWNER or root. A writable directory
@@ -304,8 +377,8 @@ while [[ "$d" != / ]]; do
 done
 
 id="agent-$(date +%Y%m%d-%H%M%S)-$$"
-run="$BASE/firecracker/$id"; jail="$run/root"; pdir="$run/proxy"; ns="supermax-$id"
-proxy=""; fc=""; relay=""; started=0
+run="$BASE/firecracker/$id"; jail="$run/root"; pdir="$run/proxy"; cdir="$run/crates"; ns="supermax-$id"
+proxy=""; cproxy=""; fc=""; relay=""; started=0
 as_fc() { setpriv --reuid="$fc_uid" --regid="$fc_gid" --clear-groups --no-new-privs -- "$@"; }
 cleanup() {
   local rc=$?
@@ -315,12 +388,13 @@ cleanup() {
   # The stdin relay sits in read() on the terminal; left behind, it would eat the owner's next keystrokes.
   [[ -n "$relay" ]] && { kill "$relay" 2>/dev/null || true; wait "$relay" 2>/dev/null || true; }
   [[ -n "$proxy" ]] && { kill "$proxy" 2>/dev/null || true; wait "$proxy" 2>/dev/null || true; }
+  [[ -n "$cproxy" ]] && { kill "$cproxy" 2>/dev/null || true; wait "$cproxy" 2>/dev/null || true; }
   # Before root touches anything under $run (the copy-back and the removal below), nothing of this run
   # may still be running: children a compromised VMM managed to leave behind could otherwise race root's
   # path walks in a tree their uid owns. The cgroups first (every process of the run, whatever its uid),
   # then the uid itself, then wait for the kills to land.
   local cg
-  for cg in "/sys/fs/cgroup/$CG_PARENT/$id" "/sys/fs/cgroup/$CG_PARENT/$id-proxy"; do
+  for cg in "/sys/fs/cgroup/$CG_PARENT/$id" "/sys/fs/cgroup/$CG_PARENT/$id-proxy" "/sys/fs/cgroup/$CG_PARENT/$id-crates"; do
     [[ -f "$cg/cgroup.kill" ]] && { echo 1 > "$cg/cgroup.kill" 2>/dev/null || true; }
   done
   if [[ -n "$fc_claim" ]]; then
@@ -341,6 +415,7 @@ cleanup() {
   ip netns del "$ns" 2>/dev/null || true
   [[ -d "/sys/fs/cgroup/$CG_PARENT/$id" ]] && rmdir "/sys/fs/cgroup/$CG_PARENT/$id" 2>/dev/null || true
   [[ -d "/sys/fs/cgroup/$CG_PARENT/$id-proxy" ]] && rmdir "/sys/fs/cgroup/$CG_PARENT/$id-proxy" 2>/dev/null || true
+  [[ -d "/sys/fs/cgroup/$CG_PARENT/$id-crates" ]] && rmdir "/sys/fs/cgroup/$CG_PARENT/$id-crates" 2>/dev/null || true
   [[ "$run" == "$BASE/firecracker/agent-"* ]] && rm -rf -- "$run"
   # Release the uid last, once nothing of this run is left that it owns.
   [[ -n "$fc_claim" ]] && rm -f -- "$fc_claim"
@@ -366,7 +441,7 @@ put() {  # put SRC DEST MODE OWNER: read SRC as OWNER, write DEST (new, in a roo
   chmod "$3" "$2"; chown -h "$4" "$2"
 }
 put "$OUT/bzImage"            "$jail/bzImage"      0444 root:root
-put "$OUT/rootfs-agent.ext4"  "$jail/rootfs.ext4"  0444 root:root
+put "$OUT/rootfs-$PROFILE.ext4" "$jail/rootfs.ext4" 0444 root:root
 put "$RUNDIR/scratch.ext4"     "$jail/scratch.ext4" 0600 "$fc_uid:$fc_gid"
 put "$RUNDIR/task.img"         "$jail/task.img"     0444 root:root
 put "$RUNDIR/vm-jail.json"     "$jail/vm.json"      0444 root:root
@@ -402,6 +477,34 @@ if [[ "${CGROUPS:-1}" == 1 ]]; then
 fi
 for _ in $(seq 50); do [[ -S "$pdir/p.sock" ]] && break; sleep 0.1; done
 [[ -S "$pdir/p.sock" ]] || die "api-proxy did not start; see $RUNDIR/agent-proxy.log"
+# profile=rust: the crates proxy, started and checked the way the API proxy was, as its own user and with
+# no token (its stdin is /dev/null). Its directory is root-owned until its script is in place.
+if [[ "$PROFILE" == rust ]]; then
+  mkdir -m 0700 "$cdir"
+  put "$REPO/scripts/crates-proxy.py" "$cdir/crates-proxy.py" 0444 root:root
+  chown supermax-crates:supermax-crates "$cdir"
+  crates_egress_setup
+  setpriv --reuid=supermax-crates --regid=supermax-crates --clear-groups \
+      --inh-caps=-all --bounding-set=-all --no-new-privs -- \
+      python3 -I "$cdir/crates-proxy.py" --listen "$cdir/c.sock" --landlock require "${crates_addr_args[@]}" "${crates_args[@]}" \
+      </dev/null 2> >(as_owner sh -c 'cat >> "$1"' sh "$RUNDIR/crates-proxy.log") &
+  cproxy=$!
+  if [[ "${CGROUPS:-1}" == 1 ]]; then
+    ccg="/sys/fs/cgroup/$CG_PARENT/$id-crates"
+    mkdir "$ccg"
+    echo "${PROXY_MEM_MAX:-$((256 * 1024 * 1024))}" > "$ccg/memory.max"
+    echo "${PROXY_PIDS_MAX:-32}" > "$ccg/pids.max"
+    echo "${PROXY_CPU_MAX:-100000 100000}" > "$ccg/cpu.max"
+    echo "$cproxy" > "$ccg/cgroup.procs" || die "could not move the crates proxy into $ccg"
+  fi
+  for _ in $(seq 50); do [[ -S "$cdir/c.sock" ]] && break; sleep 0.1; done
+  [[ -S "$cdir/c.sock" && ! -L "$cdir/c.sock" ]] || die "crates-proxy did not start; see $RUNDIR/crates-proxy.log"
+  # vsock port 8081 in the guest is v.sock_8081 in the chroot: a hard link, checked on the link itself.
+  ln -P -- "$cdir/c.sock" "$jail/v.sock_8081"
+  [[ -S "$jail/v.sock_8081" && ! -L "$jail/v.sock_8081" && "$(stat -c %U "$jail/v.sock_8081")" == supermax-crates ]] \
+    || die "crates proxy socket changed under us"
+  chown -h "$fc_uid:$fc_gid" "$jail/v.sock_8081"
+fi
 # Firecracker turns a guest connection to vsock port 8080 into a connect to v.sock_8080 in the chroot.
 # A hard link puts the proxy's socket there; owning it lets Firecracker's uid connect. Checked again on
 # the link itself: supermax-proxy owns $pdir and could have swapped p.sock between the test and the ln.
@@ -419,6 +522,7 @@ ip netns add "$ns"
 # seccomp filter can't be applied. So the socket having appeared is not proof it is serving: it must
 # still be running now, well after that point, or the VM would boot against a dead socket.
 kill -0 "$proxy" 2>/dev/null && [[ -S "$pdir/p.sock" ]] || die "api-proxy stopped during startup; see $RUNDIR/agent-proxy.log"
+[[ -z "$cproxy" ]] || { kill -0 "$cproxy" 2>/dev/null && [[ -S "$cdir/c.sock" ]]; } || die "crates-proxy stopped during startup; see $RUNDIR/crates-proxy.log"
 
 cg=()
 if [[ "${CGROUPS:-1}" == 1 ]]; then
@@ -426,7 +530,7 @@ if [[ "${CGROUPS:-1}" == 1 ]]; then
   mkdir -p "/sys/fs/cgroup/$CG_PARENT"
   echo "+memory +pids +cpu" > "/sys/fs/cgroup/$CG_PARENT/cgroup.subtree_control"
   cg=(--cgroup-version 2 --parent-cgroup "$CG_PARENT"
-      --cgroup "memory.max=$MEM_MAX" --cgroup "pids.max=$PIDS_MAX" --cgroup "cpu.max=$CPU_MAX")
+      --cgroup "memory.max=$mem_max" --cgroup "pids.max=$PIDS_MAX" --cgroup "cpu.max=$cpu_max")
 fi
 # With --new-pid-ns the jailer does not exec into Firecracker: it clone()s it into a new PID namespace, writes
 # the child's pid to firecracker.pid in the chroot and exits at once (jailer env.rs, exec_into_new_pid_ns).
@@ -470,7 +574,7 @@ while vm_running; do sleep 0.2; done
 # No exit status to pass on, but the cgroup records one way of dying: the OOM killer at memory.max.
 # (A Firecracker killed by its seccomp filter leaves no trace here; the kernel audit log has it.)
 if [[ "${CGROUPS:-1}" == 1 ]] && grep -qE '^oom_kill [1-9]' "$fcg/memory.events" 2>/dev/null; then
-  echo "error: Firecracker was killed by the OOM killer at memory.max=$MEM_MAX" >&2
+  echo "error: Firecracker was killed by the OOM killer at memory.max=$mem_max" >&2
   exit 137
 fi
 exit 0

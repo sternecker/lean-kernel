@@ -22,6 +22,8 @@ make agent-rootfs agent-test # build the agent image and check its hardening fro
 make agent                   # Claude Code in the VM; TASK='...' make agent for headless
 make qwen-rootfs             # the Qwen VM images (fetches and verifies Node.js, Qwen Code, llama.cpp and the model: several GB)
 JAIL=0 make qwen             # Qwen Code + a local Qwen model in the VM, no network and no tokens; TASK='...' for headless
+make rust-rootfs rust-test   # the Rust agent image (pinned toolchain + host C toolchain) and its self-test; RUST_NET_TEST=1 also fetches a crate
+make rust                    # Claude Code in the Rust agent VM: exec mounts, crates.io via scripts/crates-proxy.py; TASK='...' for headless
 make version                 # SUPERMAX_VERSION, commit, and every pin
 ```
 
@@ -33,8 +35,9 @@ The tests are standalone Python scripts (no framework, no per-case selection). R
 
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python3 -I tests/api-proxy-test.py       # proxy header/beta/body policy
+PYTHONDONTWRITEBYTECODE=1 python3 -I tests/crates-proxy-test.py    # crates.io proxy: path/method/header policy, caps, budget (fake upstream)
 PYTHONDONTWRITEBYTECODE=1 python3 -I tests/console-filter-test.py  # escape-sequence filter, split-read, fuzz, STOK corpus
-PYTHONDONTWRITEBYTECODE=1 python3 -I tests/seccomp-test.py         # seccomp block in api-proxy.py and console-filter.py
+PYTHONDONTWRITEBYTECODE=1 python3 -I tests/seccomp-test.py         # seccomp block in api-proxy.py, crates-proxy.py and console-filter.py
 PYTHONDONTWRITEBYTECODE=1 python3 -I tests/tool-shell-test.py      # compiles guest/tool-shell.c without MDWE, runs probe
 PYTHONDONTWRITEBYTECODE=1 python3 -I tests/jail-policy-test.py    # static: the host-side hardening in the shell scripts stays in place
 PYTHONDONTWRITEBYTECODE=1 python3 -I tests/invisible-chars-test.py # no literal bidi/zero-width characters anywhere
@@ -52,15 +55,16 @@ CI (`.github/workflows/build.yml`) has two jobs: `kernel` (`make fetch config bu
 - Host: `scripts/supermax-agent-jail` (root wrapper, installed to `/usr/local/sbin` by `sudo scripts/jail-setup.sh` along with users, sudoers rule, config and the Firecracker seccomp filter from `seccomp-filter.sh`) runs Firecracker under the jailer with a uid per run, and `scripts/api-proxy.py` as user `supermax-proxy`. The proxy holds the OAuth token, allowlists API paths/headers/body fields, denylists betas and anything that makes the API fetch content (server tools, MCP, URL/file sources), rejects duplicate JSON keys, re-encodes the checked body, and enforces budgets. `scripts/console-filter.py` sits between the guest serial console and the user's terminal.
 - Guest image (`scripts/mkrootfs-agent.sh`, which also contains the guest init): read-only root, `noexec` writable mounts, pinned Claude Code, socat bridging to vsock. `guest/jail-exec.c` drops to the agent uid, sets no_new_privs, Landlock and a seccomp allowlist (traced against the pinned Claude Code version), then execs. `guest/tool-shell.c` is installed as `/bin/bash`: PR_SET_MDWE + a seccomp backstop, then the real bash. `guest/agent-selftest.sh` checks this from inside (`make agent-test`), including known gaps asserted as gaps.
 - Qwen VM (`scripts/fetch-qwen.sh`, `mkrootfs-qwen.sh`, `run-qwen.sh`; HOWTO 9.6): Qwen Code on Node.js as the agent and llama.cpp's `llama-server` with the pinned Qwen model, each in its own `jail-exec` jail inside one guest. No vsock, no network device, no proxy, no credential. It runs with `JAIL=0` only: `supermax-agent-jail` does not start it yet.
+- Rust agent VM (`AGENT_PROFILE=rust` on `mkrootfs-agent.sh` and `run-agent.sh`; `scripts/fetch-rust.sh`, `scripts/crates-proxy.py`; HOWTO 9.7): the agent image plus a pinned Rust toolchain and the host's C toolchain packages. A deliberately weaker profile: writable mounts are exec (tool shells keep MDWE), and a second bridge (uid 65533) carries TCP 8081 to vsock 8081, where `crates-proxy.py` (user `supermax-crates`, own nftables table `supermax_crates`) serves GET on the crates.io index and crate downloads only. The default profile's image, init behaviour and policy must not change when this one does; `guest/agent-selftest.sh` asserts both.
 - `run-agent.sh` writes one `out/runs/<id>/` per run; `vm/vm.json.in` is the Firecracker config template.
 
 ## Rules for changing things (from docs/GIT-WORKFLOW.md)
 
-- The seccomp block (`# --- seccomp: begin` … `end ---`) exists in both `api-proxy.py` and `console-filter.py` and must stay identical; change both in one commit. `tests/seccomp-test.py` checks it.
+- The seccomp block (`# --- seccomp: begin` … `end ---`) exists in `api-proxy.py`, `console-filter.py` and `crates-proxy.py` and must stay identical; change all three in one commit. `tests/seccomp-test.py` checks it.
 - BPF filters in `guest/jail-exec.c` / `guest/tool-shell.c`: hand-count jump offsets or simulate the filter — a wrong offset once passed every test.
 - Never add a syscall to an allowlist or loosen a denylist without a stated reason and a trace (`AGENT_STRACE=1`) or test. Every new proxy field/header decision or console-filter sequence class gets a test.
 - Adding a line to `configs/checker-accepted.txt` is a security decision: its own commit, with a reason. Don't disable a check to get green.
-- Pin bumps in `VERSION` are single-purpose commits; produce hashes with `scripts/fetch-kernel.sh --pin`, `scripts/fetch-firecracker.sh --pin <v> --via <host>`, `scripts/mkrootfs-agent.sh --pin <v>`, `scripts/fetch-qwen.sh --pin` — never paste an unverified hash. A Claude Code bump requires a new syscall trace and a review of the proxy's field allowlist (HOWTO §6c, §9.5).
+- Pin bumps in `VERSION` are single-purpose commits; produce hashes with `scripts/fetch-kernel.sh --pin`, `scripts/fetch-firecracker.sh --pin <v> --via <host>`, `scripts/mkrootfs-agent.sh --pin <v>`, `scripts/fetch-qwen.sh --pin`, `scripts/fetch-rust.sh --pin <v>` — never paste an unverified hash. A Claude Code bump requires a new syscall trace and a review of the proxy's field allowlist (HOWTO §6c, §9.5).
 - Patches in `patches/` must be upstream fixes with the standard header (see `patches/README.md`); delete one when `make fetch` stops applying it.
 - After changing `supermax-agent-jail` or `jail-setup.sh`, the installed copy is separate: rerun `sudo scripts/jail-setup.sh`.
 - `VERSION`'s `SUPERMAX_VERSION`: bump MINOR when a security boundary changes, PATCH for fixes and docs.

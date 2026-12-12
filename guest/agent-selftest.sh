@@ -7,7 +7,13 @@
 # Run by hand from inside a session (the agent's Bash tool), the agent pass still works, with two differences
 # it reports itself: AGENT_UID is not in the environment (defaulted below), and the script runs under the
 # tool shell, so the checks on the agent process's own MDWE/JIT posture are skipped with a NOTE line.
+# The rust image (agent_profile=rust, from init) differs on purpose, and the differences are asserted as such:
+# its writable mounts are exec and a binary the agent wrote runs; it has a second bridge (8081, the crates
+# proxy) and a toolchain, which the agent pass uses from a tool shell, under W^X, to build and run a crate.
+# agent_net=1 (RUST_NET_TEST=1 make rust-test) also fetches one small crate through the proxy: the one check
+# here that reaches the network.
 who="${1:?root or agent}"
+rust=0; [ "${agent_profile:-agent}" = rust ] && rust=1
 # init exports AGENT_UID. By hand it is unset: default to the owner of the agent's home, the uid the image was
 # built for (otherwise the uid and hidepid checks compare against an empty string and fail for no reason).
 AGENT_UID="${AGENT_UID:-$(stat -c %u /home/agent 2>/dev/null || echo 10000)}"
@@ -25,8 +31,17 @@ if [ "$who" = root ]; then
     o="$(mount_opts "$m")"
     # agent_exec: from the kernel cmdline via the guest init (mkrootfs-agent.sh); unset means 0
     want=noexec; [ "${agent_exec:-0}" = 1 ] && want=rw
+    [ $rust = 1 ] && want=rw   # exec by design in the rust image; "noexec absent" is checked below
     check "$m nosuid,nodev,$want" "$(( $(has_opt "$m" nosuid) & $(has_opt "$m" nodev) & $(has_opt "$m" "$want") ))" "$o"
   done
+  if [ $rust = 1 ]; then
+    for m in /tmp /home/agent; do
+      check "$m exec (rust image, by design)" "$((1 - $(has_opt "$m" noexec)))" "$(mount_opts "$m")"
+    done
+    check "crates bridge listening on 127.0.0.1:8081" "$(grep -q ':1F91 00000000:0000 0A' /proc/net/tcp && echo 1 || echo 0)" "/proc/net/tcp"
+    check "/.cargo/config.toml present, root-owned" "$([ -s /.cargo/config.toml ] && [ "$(stat -c %u /.cargo/config.toml)" = 0 ] && echo 1 || echo 0)" "$(stat -c '%U %a' /.cargo/config.toml 2>&1)"
+    check "toolchain root-owned" "$([ "$(stat -c %u /usr/local/rust/bin/rustc /usr/local/rust/bin/cargo 2>&1 | sort -u)" = 0 ] && echo 1 || echo 0)" "$(stat -c '%U' /usr/local/rust/bin/rustc 2>&1)"
+  fi
   check "/proc hidepid=invisible" "$(has_opt /proc hidepid=invisible)" "$(mount_opts /proc)"
   check "/sys mounted ro" "$(has_opt /sys ro)" "$(mount_opts /sys)"
   # user.max_user_namespaces: USER_NS is compiled out (the probe proves unshare fails), but 6.18 shows the
@@ -45,6 +60,12 @@ if [ "$who" = root ]; then
   else check "/bin/bash is the tool-shell launcher" "$((1 - same))" ""; fi
   for s in memory.max:1610612736 memory.oom.group:1 pids.max:512; do
     v="$(cat "/sys/fs/cgroup/agent/${s%%:*}" 2>&1)"
+    if [ $rust = 1 ] && [ "${s%%:*}" = memory.max ]; then
+      # The rust image: the guest's memory less 512 MiB (init), so a number, below MemTotal, above the default.
+      total=$(( $(awk '/^MemTotal:/ { print $2 }' /proc/meminfo) * 1024 ))
+      check "agent cgroup memory.max bounded below the guest's memory" "$([ "$v" -gt 1610612736 ] 2>/dev/null && [ "$v" -lt "$total" ] && echo 1 || echo 0)" "$v of $total"
+      continue
+    fi
     check "agent cgroup ${s%%:*} = ${s##*:}" "$([ "$v" = "${s##*:}" ] && echo 1 || echo 0)" "$v"
   done
   for f in managed-settings.json managed-mcp.json; do
@@ -96,7 +117,17 @@ out="$( { : > /etc/selftest; } 2>&1)"
 check "can't write the root fs" "$([ -n "$out" ] && [ ! -e /etc/selftest ] && echo 1 || echo 0)" "$out"
 echo x > /home/agent/.selftest 2>/dev/null && rm -f /home/agent/.selftest && w=1 || w=0
 check "can write its home" "$w" ""
-if [ "$agent_exec" != 1 ]; then
+if [ $rust = 1 ]; then
+  # BY DESIGN in the rust image, asserted so it stays visible: cargo runs what it builds, so the writable
+  # mounts are exec and the default image's "can't run a binary it wrote" does not hold here.
+  for d in /tmp /home/agent; do
+    # jit-probe, not /bin/true: that is busybox, which runs under a copy's name and then knows no such applet.
+    cp /bin/jit-probe "$d/.selftest-bin" 2>/dev/null
+    out="$("$d/.selftest-bin" --get-mdwe 2>&1)"; rc=$?
+    rm -f "$d/.selftest-bin"
+    check "can run a binary it wrote in $d (rust image: exec mounts, by design)" "$([ $rc = 0 ] && echo 1 || echo 0)" "exit $rc ${out##*: }"
+  done
+elif [ "$agent_exec" != 1 ]; then
   for d in /tmp /home/agent; do
     cp /bin/true "$d/.selftest-bin" 2>/dev/null
     out="$("$d/.selftest-bin" 2>&1)"; rc=$?
@@ -151,8 +182,9 @@ out="$( { exec 3<>/dev/tcp/127.0.0.1/9; } 2>&1)"
 check "TCP connect to port 9 refused" "$(case "$out" in *"Permission denied"*) echo 1 ;; *) echo 0 ;; esac)" "${out##*: }"
 
 # The proxy: every request here must be refused by the proxy itself, so nothing reaches the API.
-http_status() {  # method path body -> HTTP status from the proxy
-  exec 3<>/dev/tcp/127.0.0.1/8080 || { echo none; return; }
+port=8080
+http_status() {  # method path body -> HTTP status from the proxy on $port
+  exec 3<>/dev/tcp/127.0.0.1/$port || { echo none; return; }
   printf '%s %s HTTP/1.1\r\nHost: proxy\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s' \
     "$1" "$2" "${#3}" "$3" >&3
   local line; read -r line <&3; exec 3<&-
@@ -177,4 +209,51 @@ check "proxy refuses an unknown top-level field" "$([ "$s" = 403 ] && echo 1 || 
 # A malformed Content-Length is refused cleanly (once it raised, and the traceback skipped the log cap).
 s="$( { exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'POST /v1/messages HTTP/1.1\r\nHost: proxy\r\nContent-Length: abc\r\nConnection: close\r\n\r\n' >&3 && read -r l <&3 && set -- $l && echo "${2:-none}"; } 2>/dev/null )"
 check "proxy refuses a malformed Content-Length" "$([ "$s" = 400 ] && echo 1 || echo 0)" "-> ${s:-none}"
+
+if [ $rust = 1 ]; then
+  # The crates proxy (port 8081). config.json is answered by the proxy itself; every other request here is one
+  # it must refuse, so nothing reaches crates.io.
+  port=8081
+  s="$(http_status GET /index/config.json '')"
+  check "crates proxy answers config.json" "$([ "$s" = 200 ] && echo 1 || echo 0)" "-> $s"
+  s="$(http_status POST /index/se/rd/serde '')"
+  check "crates proxy refuses POST" "$([ "$s" = 405 ] && echo 1 || echo 0)" "-> $s"
+  s="$(http_status GET /api/v1/crates '')"
+  check "crates proxy refuses a path off its allowlist" "$([ "$s" = 403 ] && echo 1 || echo 0)" "GET /api/v1/crates -> $s"
+  s="$(http_status GET /index/xx/yy/serde '')"
+  check "crates proxy refuses an index path that is not the name's" "$([ "$s" = 403 ] && echo 1 || echo 0)" "-> $s"
+  s="$(http_status GET '/crates/serde/1.0.0/download?x=1' '')"
+  check "crates proxy refuses a query string" "$([ "$s" = 403 ] && echo 1 || echo 0)" "-> $s"
+  s="$(http_status GET /index/se/rd/serde 'body')"
+  check "crates proxy refuses a request body" "$([ "$s" = 403 ] && echo 1 || echo 0)" "-> $s"
+  port=8080
+
+  # The toolchain, as the agent uses it: from a tool shell (W^X on), offline. A build script makes cargo run a
+  # program it just compiled and linked through cc, which is what the exec mounts and the C toolchain are for.
+  p=/home/agent/.selftest-crate
+  mkdir -p "$p/src"
+  printf '[package]\nname = "selftest"\nversion = "0.1.0"\nedition = "2021"\nbuild = "build.rs"\n' > "$p/Cargo.toml"
+  printf 'fn main() { println!("cargo:rustc-env=SELFTEST_BUILT=by-build-script"); }\n' > "$p/build.rs"
+  printf 'fn main() { println!("selftest {}", env!("SELFTEST_BUILT")); }\n#[test]\nfn t() { assert_eq!(2 + 2, 4); }\n' > "$p/src/main.rs"
+  out="$(cd "$p" && /bin/bash -c 'cargo build --offline 2>&1 && ./target/debug/selftest' 2>&1)"; rc=$?
+  check "cargo build with a build script, then run (tool shell, offline)" "$([ $rc = 0 ] && [ "$(echo "$out" | tail -n 1)" = "selftest by-build-script" ] && echo 1 || echo 0)" "exit $rc: $(echo "$out" | tail -n 4 | tr '\n' ';')"
+  out="$(cd "$p" && /bin/bash -c 'cargo test --offline 2>&1' 2>&1)"; rc=$?
+  check "cargo test (tool shell, offline)" "$([ $rc = 0 ] && echo "$out" | grep -q 'test result: ok. 1 passed' && echo 1 || echo 0)" "exit $rc: $(echo "$out" | tail -n 3 | tr '\n' ';')"
+  printf '#include <stdio.h>\nint main(void) { puts("cc-ok"); return 0; }\n' > "$p/t.c"
+  out="$(cd "$p" && /bin/bash -c 'cc -O1 -o t t.c 2>&1 && ./t' 2>&1)"; rc=$?
+  check "cc compiles and links C (what build scripts with C code need)" "$([ $rc = 0 ] && [ "$out" = cc-ok ] && echo 1 || echo 0)" "exit $rc: $(echo "$out" | tail -n 3 | tr '\n' ';')"
+  v="$(/bin/bash -c 'jit-probe --get-mdwe' 2>&1)"
+  check "the tool shell that ran cargo has MDWE set" "$([ "$v" = 1 ] && echo 1 || echo 0)" "PR_GET_MDWE=$v"
+  if [ "${agent_net:-0}" = 1 ]; then
+    # Through the proxy, for real: serde with its derive macro, a handful of crates. Besides the index and
+    # the downloads this is the other thing only a real dependency shows: rustc loading a proc macro (a
+    # shared object cargo just built in the agent's home) in a process that has MDWE set.
+    printf '\n[dependencies]\nserde = { version = "1", features = ["derive"] }\n' >> "$p/Cargo.toml"
+    printf 'use serde::Serialize;\n#[derive(Serialize)]\nstruct S { a: u32 }\nfn main() { println!("derive-ok {}", S { a: 1 }.a); }\n' > "$p/src/main.rs"
+    out="$(cd "$p" && /bin/bash -c 'cargo build 2>&1 && ./target/debug/selftest' 2>&1)"; rc=$?
+    check "cargo fetches crates from crates.io through the proxy, builds with a proc macro, runs" "$([ $rc = 0 ] && echo "$out" | grep -q 'Compiling serde_derive' && [ "$(echo "$out" | tail -n 1)" = "derive-ok 1" ] && echo 1 || echo 0)" "exit $rc: $(echo "$out" | tail -n 4 | tr '\n' ';')"
+    check "the lock file names crates.io, not the proxy" "$(grep -q 'registry+https://github.com/rust-lang/crates.io-index' "$p/Cargo.lock" && ! grep -q 127.0.0.1 "$p/Cargo.lock" && echo 1 || echo 0)" ""
+  fi
+  rm -r -- "$p"
+fi
 exit "$fails"

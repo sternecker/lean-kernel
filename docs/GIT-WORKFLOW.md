@@ -72,6 +72,7 @@ Rules:
    git status --short                    # nothing unexpected? no out/, no tokens, no .pyc
    git diff --cached                     # read your own diff; this is the real review for a solo repo
    PYTHONDONTWRITEBYTECODE=1 python3 -I tests/api-proxy-test.py
+   PYTHONDONTWRITEBYTECODE=1 python3 -I tests/crates-proxy-test.py
    PYTHONDONTWRITEBYTECODE=1 python3 -I tests/console-filter-test.py
    PYTHONDONTWRITEBYTECODE=1 python3 -I tests/seccomp-test.py
    PYTHONDONTWRITEBYTECODE=1 python3 -I tests/tool-shell-test.py
@@ -173,8 +174,8 @@ Specific rules:
 - **Pin bumps are single-purpose commits.** Change `VERSION` (and the `.config` diff, per HOWTO) and
   nothing else. Use `scripts/fetch-kernel.sh --pin` / `scripts/fetch-firecracker.sh --pin <v> --via HOST`
   to produce the hashes; never paste a hash you did not compute from a verified download.
-- **The seccomp block exists twice** (`api-proxy.py` and `console-filter.py`) and must stay identical.
-  `tests/seccomp-test.py` checks it. Change both in one commit.
+- **The seccomp block exists three times** (`api-proxy.py`, `console-filter.py` and `crates-proxy.py`) and
+  must stay identical. `tests/seccomp-test.py` checks it. Change all three in one commit.
 - **Never loosen a denylist or add a syscall to an allowlist without a reason in the commit message**
   and a trace (`AGENT_STRACE=1`) or test that shows it is needed.
 - **Do not disable a failing check to get CI green.** `configs/checker-accepted.txt` lists accepted

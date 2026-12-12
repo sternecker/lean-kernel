@@ -900,7 +900,7 @@ class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             self.slots.release()
 
 
-# --- seccomp: begin (kept identical in scripts/api-proxy.py and scripts/console-filter.py; ---
+# --- seccomp: begin (kept identical in scripts/api-proxy.py, console-filter.py and crates-proxy.py; ---
 # --- tests/seccomp-test.py checks that) ---
 # A host process that parses guest-controlled bytes gets a seccomp filter once it has set itself up. It
 # is a denylist that answers EPERM, not an allowlist that kills: CPython with threads and TLS uses

@@ -8,6 +8,8 @@
 #   users      supermax-proxy (runs the API proxy): system user, no home, no shell, no password.
 #              Firecracker runs as a uid of its own per run (FC_UID_BASE.. in the conf, no passwd entry),
 #              claimed under /run/supermax-agent/uids. An older install's lean-fc user is removed.
+#              supermax-crates (runs the crates.io proxy of the rust profile, AGENT_PROFILE=rust): the same
+#              kind of user, and a different one, so that proxy and the API proxy can't touch each other.
 #   files      /usr/local/lib/supermax-agent/{jailer,firecracker}  root-owned copies from the release
 #                tarball, re-verified against FIRECRACKER_SHA256 in VERSION. Root never runs the
 #                copies in bin/, which the repo owner can write: it hashes and unpacks a root-owned copy.
@@ -23,6 +25,8 @@
 #              /srv/supermax-agent                                 per-run chroots (created and removed per run)
 #   firewall   nftables table inet supermax_agent, created by the first run: uid supermax-proxy may open TCP 443
 #              to api.anthropic.com's addresses and nothing else
+#              nftables table inet supermax_crates, likewise: uid supermax-crates may open TCP 443 to the addresses
+#              of index.crates.io and static.crates.io and nothing else
 set -euo pipefail
 [[ $EUID -eq 0 ]] || { echo "run with sudo: sudo $0 ${*:-}" >&2; exit 1; }
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -39,8 +43,8 @@ if [[ "${1:-install}" == uninstall ]]; then
   rmdir /srv/supermax-agent/firecracker /srv/supermax-agent 2>/dev/null || true
   rmdir /sys/fs/cgroup/supermax-agent 2>/dev/null || true
   rm -f /run/supermax-agent/uids/.lock; rmdir /run/supermax-agent/uids /run/supermax-agent 2>/dev/null || true
-  command -v nft >/dev/null && nft delete table inet supermax_agent 2>/dev/null || true
-  for u in lean-fc supermax-proxy; do getent passwd "$u" >/dev/null && userdel "$u"; done
+  command -v nft >/dev/null && { nft delete table inet supermax_agent 2>/dev/null; nft delete table inet supermax_crates 2>/dev/null; } || true
+  for u in lean-fc supermax-proxy supermax-crates; do getent passwd "$u" >/dev/null && userdel "$u"; done
   echo "uninstalled"
   exit 0
 fi
@@ -66,6 +70,8 @@ echo "firecracker tarball: $srcname (sha256 ok, checked on a root-owned copy)"
 if getent passwd lean-fc >/dev/null; then userdel lean-fc; fi
 getent passwd supermax-proxy >/dev/null || useradd --system --user-group --no-create-home \
   --home-dir /nonexistent --shell /usr/sbin/nologin --comment "supermax agent jail" supermax-proxy
+getent passwd supermax-crates >/dev/null || useradd --system --user-group --no-create-home \
+  --home-dir /nonexistent --shell /usr/sbin/nologin --comment "supermax agent jail, crates.io proxy" supermax-crates
 
 tar xzf "$tgz" -C "$tmp"
 rel="$tmp/release-$FIRECRACKER_VERSION-x86_64"
@@ -95,6 +101,9 @@ FC_UID_COUNT=64
 MEM_MAX=$((2560 * 1024 * 1024))
 PIDS_MAX=64
 CPU_MAX="200000 100000"
+# The rust profile's VM (AGENT_PROFILE=rust): 4 GiB and 4 vCPUs by default. Raise these with RUST_MEM_MB / RUST_VCPUS.
+RUST_MEM_MAX=$((4608 * 1024 * 1024))
+RUST_CPU_MAX="400000 100000"
 EOF
 install -o root -g root -m 0644 "$tmp/conf" "$CONF"
 

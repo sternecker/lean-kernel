@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the seccomp filter in scripts/api-proxy.py and scripts/console-filter.py:
+"""Tests for the seccomp filter in scripts/api-proxy.py, scripts/crates-proxy.py and scripts/console-filter.py:
 python3 -I tests/seccomp-test.py
 
 Each case loads the filter in a child process (it can't be unloaded), then checks what is refused and
@@ -26,6 +26,7 @@ def block(name):
 
 
 check("seccomp block identical in both scripts", block("api-proxy.py") == block("console-filter.py"))
+check("seccomp block identical in the crates proxy", block("api-proxy.py") == block("crates-proxy.py"))
 
 
 def load(name):
@@ -104,6 +105,25 @@ def proxy_case():
     return out
 
 
+def crates_case():
+    """The crates.io proxy loads the same filter with the same arguments as the API proxy."""
+    import socket
+    cp = load("crates-proxy.py")
+    cp.install_seccomp(extra_deny=(53,), socket_families=(socket.AF_INET, socket.AF_INET6))
+    out = []
+    out.append(("crates: execv refused", refused(lambda: os.execv("/bin/true", ["true"])) is True, ""))
+    out.append(("crates: AF_UNIX refused once pinned", refused(lambda: socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)) is True, ""))
+    out.append(("crates: socketpair refused", refused(socket.socketpair) is True, ""))
+    out.append(("crates: AF_NETLINK refused", refused(lambda: socket.socket(socket.AF_NETLINK, socket.SOCK_RAW)) is True, ""))
+    try:
+        socket.socket(socket.AF_INET, socket.SOCK_STREAM).close()
+        ok = True
+    except OSError:
+        ok = False
+    out.append(("crates: AF_INET allowed", ok, ""))
+    return out
+
+
 def console_case():
     import socket
     import fcntl
@@ -136,7 +156,7 @@ def console_case():
 if os.uname().machine != "x86_64":
     print("seccomp-test: skipped (x86_64 only)")
     sys.exit(0)
-for case in (proxy_case, console_case):
+for case in (proxy_case, crates_case, console_case):
     for name, ok, detail in in_child(case):
         check(name, ok, detail)
 print(f"seccomp: {'ok' if not fails else 'FAILED'} ({fails} failures)")

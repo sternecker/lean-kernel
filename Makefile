@@ -1,7 +1,7 @@
 # supermax: minimal hardened Firecracker guest kernel.
 # Every target is a thin wrapper over scripts/; run the script directly for options.
 
-.PHONY: all version distro deps fetch config build check syscalls rootfs run test agent-rootfs agent agent-test qwen-fetch qwen-rootfs qwen sbom clean distclean
+.PHONY: all version distro deps fetch config build check syscalls rootfs run test agent-rootfs agent agent-test qwen-fetch qwen-rootfs qwen rust-fetch rust-rootfs rust rust-test sbom clean distclean
 
 # Every step that needs no input and spends no tokens, in order; see scripts/all.sh (--vsock, --no-agent).
 all:
@@ -64,6 +64,23 @@ qwen-rootfs:
 
 qwen:
 	@scripts/run-qwen.sh
+
+# The Rust agent VM: the agent image plus a pinned Rust toolchain and the host's C toolchain, exec on the
+# agent's home and /tmp, and crates.io through a second host proxy (scripts/crates-proxy.py; read its header
+# for what that channel lets in and out). rust-fetch downloads and verifies the toolchain; rust-rootfs builds
+# out/rootfs-rust.ext4; make rust runs it like make agent (TASK='...' for headless); rust-test is its
+# self-test (RUST_NET_TEST=1 also fetches a crate). After pulling this in: sudo scripts/jail-setup.sh.
+rust-fetch:
+	@scripts/fetch-rust.sh
+
+rust-rootfs:
+	@AGENT_PROFILE=rust scripts/mkrootfs-agent.sh
+
+rust:
+	@AGENT_PROFILE=rust scripts/run-agent.sh
+
+rust-test:
+	@AGENT_PROFILE=rust AGENT_SELFTEST=1 scripts/run-agent.sh
 
 # SPDX + CycloneDX SBOM of the agent image (needs syft); see scripts/sbom.sh. Run after agent-rootfs.
 sbom:

@@ -50,6 +50,22 @@ and a source offer, and, for Claude Code, Anthropic's own terms on redistributio
 glibc is pulled in as the shared libraries of the binaries above (via `ldd` in
 `copy_libs`); exact versions follow the build host's distribution packages.
 
+## Bundled into the Rust agent image
+
+`AGENT_PROFILE=rust scripts/mkrootfs-agent.sh` builds `out/rootfs-rust.ext4` (gitignored): everything in the
+agent image above, plus what `scripts/fetch-rust.sh` downloads into `work/rust/` and the build host's C
+toolchain packages. None of it is redistributed by this repository. If you distribute the built image, each
+license below applies to you.
+
+| Component | Version | Upstream | License |
+|-----------|---------|----------|---------|
+| Rust toolchain (rustc, cargo, std, clippy, rustfmt) | `RUST_VERSION` in `VERSION` | https://www.rust-lang.org/ | MIT OR Apache-2.0, with bundled components under their own licenses (LLVM: Apache-2.0 WITH LLVM-exception; see the tarball's COPYRIGHT) |
+| GCC (driver, cc1, libgcc, start files) | host packages | https://gcc.gnu.org/ | GPL-3.0-or-later; runtime parts with the GCC Runtime Library Exception |
+| GNU Binutils (ld, as, ar, ...) | host packages | https://www.gnu.org/software/binutils/ | GPL-3.0-or-later |
+| glibc headers and development files | host packages | https://www.gnu.org/software/libc/ | LGPL-2.1-or-later |
+| Linux kernel userspace headers | host packages | https://kernel.org/ | GPL-2.0 WITH Linux-syscall-note |
+| GMP, MPFR, MPC, ISL, zlib, zstd (shared libraries of the above) | host packages | their upstreams | LGPL-3.0-or-later / MIT / Zlib / BSD-3-Clause |
+
 ## Bundled into the Qwen VM images
 
 `scripts/mkrootfs-qwen.sh` builds `out/rootfs-qwen.ext4` and `out/qwen-model.ext4` (both gitignored) from the

@@ -48,9 +48,11 @@ scripts/
   run-agent.sh           boot the agent VM (interactive, headless or self-test), one out/runs/<id>/ per run
   fetch-qwen.sh          the Qwen VM's four pinned inputs (Node.js, Qwen Code, llama.cpp, the model): fetch, verify, build llama-server
   mkrootfs-qwen.sh       the Qwen VM images: Qwen Code and llama-server with the model, both in the guest, and the guest init
+  fetch-rust.sh          the Rust agent VM's pinned toolchain: fetch, verify (--pin: under the release key's signature), unpack
   run-qwen.sh            boot the Qwen VM (interactive or headless): no network, no vsock, no proxy, no tokens
   console-filter.py      interactive console: passes the sequences the TUI needs, drops clipboard/OSC/DCS and the rest
   api-proxy.py           host-side API proxy: holds the credential, allowlists paths/headers/bodies, denylists dangerous betas, budgets
+  crates-proxy.py        host-side crates.io proxy for AGENT_PROFILE=rust: GET on the index and crate downloads, nothing else
   supermax-agent-jail        root wrapper: Firecracker under the jailer (uid per run), the proxy as supermax-proxy
   jail-setup.sh          one-time sudo install of the wrapper, users, sudoers rule, config and seccomp filter
   seccomp-filter.sh      Firecracker's seccomp filter: the release's own minus io_uring, default kill_process
@@ -119,6 +121,7 @@ No claim is made that the jails are complete or correct. This is defense in dept
   - Misuse of the credential through allowed calls: budgets bound it, they don't prevent it.
   - Native code the agent generates at runtime: `noexec` and `vm.memfd_noexec=2` stop it running a binary it wrote to a file or a memfd, but not code it JITs into anonymous memory (`mmap`/`mprotect` with `PROT_EXEC` are allowed — Claude Code is itself a JIT — and nothing enforces userspace W^X). This grants nothing new at the host boundary (the agent already runs as its own uid under the same seccomp set), but it does hand native code a freer run at the guest kernel's syscall surface. `make agent-test` asserts this as a known gap; see HOWTO §9.5.
   - Interactive mode's serial console in full: `scripts/console-filter.py` drops the escape sequences that reach past the screen (OSC 52 clipboard, hyperlinks, title reports, DCS/APC strings, window moves, hilite mouse tracking, oversized repeat counts), but cursor, colour and mode sequences pass, so the guest can still draw anything on your screen, a fake host prompt included (headless output has all control characters stripped).
+- The Rust agent VM (`make rust`, HOWTO 9.7) is a separate, weaker profile, chosen per run: its writable mounts are exec, and it has a second channel out, to crates.io through `scripts/crates-proxy.py`. That channel lets the agent pull and run any published crate, and its request paths leak slowly to whoever can read crates.io's download counts. Nothing above about `noexec` or "only vsock to the proxy" describes that profile; HOWTO 9.7 says what it gives up.
 - Not a general-purpose kernel. Every option kept "in case" is a bug you chose to carry.
 
 ## Cadence (the real cost)
