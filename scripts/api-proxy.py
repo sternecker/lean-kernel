@@ -255,36 +255,45 @@ def _walk(v, depth=0, kind="top"):
 
 def unlisted_blocks(req):
     """The content block types in req that are not in ALLOW_BLOCKS, sorted, each once (as _short text: a
-    block with no type shows as None). Call it on a request _walk has passed, so the depth is bounded."""
+    block with no type shows as None). It reads no subtree _walk skips (a tool_use's input, a tool
+    definition's input_schema): those are the agent's own JSON or a schema, where a "content" list is
+    not a list of blocks, and _walk's depth limit does not cover them. On a request _walk has passed the
+    depth is therefore bounded; anything deeper is named as "nested too deeply", never read past."""
     odd = set()
 
-    def blocks(items):
+    def blocks(items, depth):
         for b in items:
             if not isinstance(b, dict):
                 continue   # a bare string where a block could be: nothing to name
             t = b.get("type")
             if not isinstance(t, str) or t not in ALLOW_BLOCKS:
                 odd.add(_short(t))
-            inside(b, "input" if t in ("tool_use", "server_tool_use") else None)
+            inside(b, depth + 1, None)
 
-    def inside(v, skip=None):   # block lists nested in a block: tool_result.content, source.content, tool_changes
+    # Block lists nested in a block: tool_result.content, source.content, tool_changes. kind and the
+    # skipped key are _walk's (the dict branch there), so the two read the same subtrees.
+    def inside(v, depth, kind):
+        if depth > MAX_DEPTH:
+            odd.add("nested too deeply")   # unquoted: a guest-chosen type is a repr, so it can't spell this
+            return
         if isinstance(v, dict):
+            skip = "input" if v.get("type") in ("tool_use", "server_tool_use") else _SCHEMA_KEY.get(kind)
             for k, x in v.items():
                 if k == skip:
                     continue
                 if k in ("content", "tool_changes") and isinstance(x, list):
-                    blocks(x)
+                    blocks(x, depth + 1)
                 else:
-                    inside(x)
+                    inside(x, depth + 1, _child_kind(kind, v, k))
         elif isinstance(v, list):
             for x in v:
-                inside(x)
+                inside(x, depth + 1, None)
 
     if isinstance(req.get("system"), list):
-        blocks(req["system"])
+        blocks(req["system"], 0)
     for m in req.get("messages") if isinstance(req.get("messages"), list) else ():
         if isinstance(m, dict) and isinstance(m.get("content"), list):
-            blocks(m["content"])
+            blocks(m["content"], 0)
     return sorted(odd)
 
 

@@ -554,11 +554,40 @@ for req, want, what in [
     (dict(messages=[blk(T(7)), blk(T("Text")), blk(T("text "))]), ["'Text'", "'text '", "7"], "non-string and near-miss types"),
     (dict(messages=[blk(T("tool_use", input={"content": [T("anything")]}))]), [], "tool_use input is the agent's own JSON"),
     (dict(messages=[blk(T("b"), T("a"), T("a"))]), ["'a'", "'b'"], "sorted, each once"),
+    (dict(messages=[blk(T("tool_result", extra=T("tool_use", input={"content": [T("anything")]})))]), [],
+     "tool_use input below a block, not in a block list"),
+    (dict(messages=[blk(T("tool_addition", tool=T("tool_definition", definition={"name": "n", "input_schema": {
+        "type": "object", "properties": {"content": {"content": [T("array")]}}}})))]), [],
+     "a mid-conversation tool definition's input_schema is a schema, not blocks"),
+    (dict(messages=[blk(T("tool_addition", tool=T("tool_definition", definition={"name": "n", "content": [T("odd_in_def")]})))]),
+     ["'odd_in_def'"], "the rest of that definition is still read"),
+    (dict(messages=[blk(T("text", input_schema={"content": [T("odd_schema_key")]}))]), ["'odd_schema_key'"],
+     "input_schema anywhere else is read like any key"),
     (dict(messages=[blk(T("x" * 5000))]), None, "a long type is cut"),
     (dict(messages="nope", system={"type": "odd"}), [], "malformed messages and system are not this check's business"),
 ]:
     got = ap.unlisted_blocks(req)
     check(f"blocks: {what}", got == want if want is not None else (len(got) == 1 and len(got[0]) < 80), got)
+# The subtrees _walk skips have no depth limit of its own: unlisted_blocks must not descend into them
+# (it once did: a deep input_schema was followed to the bottom, or ended the handler with RecursionError,
+# depending on the Python version). The leaf is a block list the old code would have named.
+def nest(n):
+    v = {"content": [T("deep_leaf")]}
+    for _ in range(n):
+        v = {"p": v}
+    return v
+for sub, what in [(T("tool_addition", tool=T("tool_definition", definition={"name": "n", "input_schema": nest(5000)})), "input_schema"),
+                  (T("tool_use", id="t", name="n", input=nest(5000)), "tool_use input")]:
+    deep = dict(messages=[blk(sub)])
+    check(f"blocks: deep {what} passes _walk", ap._walk(deep) is None)
+    try:
+        got = ap.unlisted_blocks(deep)
+    except RecursionError:
+        got = "RecursionError"
+    check(f"blocks: deep {what} is not descended into", got == [], got)
+got = ap.unlisted_blocks(dict(messages=[blk(T("text", x=nest(5000)))]))   # not reachable past _walk; bounded all the same
+check("blocks: nesting past MAX_DEPTH is named, not followed", got == ["nested too deeply"], got)
+check("blocks: and _walk refuses that request first", ap._walk(dict(messages=[blk(T("text", x=nest(5000)))])) == "body nested too deeply")
 check("blocks: default mode is log", ap.BLOCK_TYPES == "log")
 # Through the handler: log mode forwards and logs a NOTE; enforce refuses with a 403 and forwards nothing.
 ap.UpstreamConnection = FakeUp
