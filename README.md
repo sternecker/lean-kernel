@@ -1,6 +1,12 @@
-# supermax AI JAIL
+# SUPERMAX AI JAIL
 
 A minimal, hardened Linux guest kernel for running untrusted AI agents in Firecracker microVMs, one VM per agent, and a jailed setup that runs Claude Code in one: the credential stays in a host-side proxy, never in the VM.
+
+Three VMs are built from it, each chosen per run:
+
+- **The agent VM** (`make agent`, HOWTO §9.5): Claude Code, no network, vsock to the API proxy. This is the default and the hardened one.
+- **The Rust agent VM** (`make rust`, HOWTO §9.7): the agent VM plus a pinned Rust toolchain, exec on its writable mounts, and a second proxy that serves crates.io. Deliberately weaker; see the threat model.
+- **The Qwen VM** (`JAIL=0 make qwen`, HOWTO §9.6): Qwen Code and a local Qwen model inside one guest. No network, no vsock, no proxy, no credential, but Firecracker runs without the jailer.
 
 The point: an agent that processes attacker-controlled content should not share a kernel with the host. Landlock + seccomp + an egress proxy bound what a compromised *process* can do; they are all enforced by the kernel and do not survive a kernel privilege-escalation bug. A separate, tiny guest kernel turns a kernel escape into a VM escape, a much rarer bug class, and a guest kernel with 40 drivers instead of 4,000 carries fewer of the bugs in the first place.
 
@@ -8,13 +14,16 @@ The point: an agent that processes attacker-controlled content should not share 
 
 - `HOWTO.md`: step by step from here to a booted guest, expected outputs, troubleshooting, cadence, what comes after.
 - `NOTES.md`: why a separate kernel, what every cut and hardening option buys, honest limits, open questions.
+- `docs/GIT-WORKFLOW.md`: the git and review rules for changing anything here.
+- `SECURITY.md`: how to report a vulnerability.
 - `~/repos/supermax-devtools` (local working copy, not published): the same jail with a developer agent image (Python, Node.js, gcc/make, nasm on a Debian base). Its README lists how it differs from this repo.
 
 ## Layout
 
 ```
-VERSION                  the AI JAIL's version (SUPERMAX_VERSION) and the pinned kernel, Firecracker, Claude Code and
-                         checker versions; `make version` prints them all
+VERSION                  the AI JAIL's version (SUPERMAX_VERSION) and every pin: kernel, Firecracker, Claude Code,
+                         the checker, the Rust toolchain, and the Qwen VM's Node.js, Qwen Code, llama.cpp and
+                         model; `make version` prints them all
 SECURITY.md              how to report a vulnerability, what is in scope, what goes upstream instead
 LICENSE                  Apache-2.0 (this project's own source)
 THIRD-PARTY.md           licenses of the components the build fetches and the image bundles
@@ -44,18 +53,30 @@ scripts/
   test.sh                boot headless with tests/probe.c as init; fail unless every wall holds
   syscalls.sh, .py       which syscalls the built vmlinux has (static, no boot)
   net-tap.sh             optional host tap for guest networking (needs sudo)
-  mkrootfs-agent.sh      the agent image: pinned Claude Code, bash, socat, jail-exec, and the guest init
-  run-agent.sh           boot the agent VM (interactive, headless or self-test), one out/runs/<id>/ per run
+  mkrootfs-agent.sh      the agent image: pinned Claude Code, bash, socat, jail-exec, and the guest init;
+                         AGENT_PROFILE=rust adds the Rust and C toolchains (out/rootfs-rust.ext4)
+  run-agent.sh           boot the agent VM (interactive, headless or self-test), one out/runs/<id>/ per run;
+                         AGENT_PROFILE=rust boots the Rust image and starts the crates proxy
+  fetch-qwen.sh          the Qwen VM's four pinned inputs (Node.js, Qwen Code, llama.cpp, the model): fetch, verify, build llama-server
+  mkrootfs-qwen.sh       the Qwen VM images: Qwen Code and llama-server with the model, both in the guest, and the guest init
+  fetch-rust.sh          the Rust agent VM's pinned toolchain: fetch, verify (--pin: under the release key's signature), unpack
+  run-qwen.sh            boot the Qwen VM (interactive or headless): no network, no vsock, no proxy, no tokens
   console-filter.py      interactive console: passes the sequences the TUI needs, drops clipboard/OSC/DCS and the rest
   api-proxy.py           host-side API proxy: holds the credential, allowlists paths/headers/bodies, denylists dangerous betas, budgets
-  supermax-agent-jail        root wrapper: Firecracker under the jailer (uid per run), the proxy as supermax-proxy
+  crates-proxy.py        host-side crates.io proxy for AGENT_PROFILE=rust: GET on the index and crate downloads, nothing else
+  supermax-agent-jail    root wrapper: Firecracker under the jailer (uid per run), the API proxy as supermax-proxy,
+                         the crates proxy (rust profile) as supermax-crates
   jail-setup.sh          one-time sudo install of the wrapper, users, sudoers rule, config and seccomp filter
+  signed-sums.py         reads a hash out of a PGP-signed checksum list: signed text only, bad signature fatal
   seccomp-filter.sh      Firecracker's seccomp filter: the release's own minus io_uring, default kill_process
   sbom.sh                SPDX + CycloneDX SBOM of the agent image with syft (make sbom)
 tests/probe.c            in-guest probe: tries every cut as root, as a user, and under jail-exec
 tests/console-filter-test.py  console-filter.py cases, split-read and fuzz checks
 tests/api-proxy-test.py  api-proxy.py header, beta and body policy cases
-tests/seccomp-test.py    the seccomp filter in api-proxy.py and console-filter.py
+tests/crates-proxy-test.py  crates-proxy.py path, method and header policy, caps and budget (fake upstream)
+tests/seccomp-test.py    the seccomp filter in api-proxy.py, crates-proxy.py and console-filter.py
+tests/jail-policy-test.py  static: the host-side hardening in the shell scripts stays in place
+tests/invisible-chars-test.py  no literal bidi or zero-width characters anywhere in the source
 tests/signed-sums-test.py  scripts/signed-sums.py: the kernel.org hash comes from the signed text, a bad signature is fatal
 tests/tool-shell-test.py   the seccomp filter in guest/tool-shell.c, alone (built without MDWE; probe in tests/tool-shell-probe.c)
 guest/jail-exec.c        in-guest launcher: drop to the agent uid, no_new_privs, Landlock, seccomp allowlist, exec
@@ -63,10 +84,12 @@ guest/jit-probe.c        posture probe: can this process get writable+executable
 guest/tool-shell.c       /bin/bash in the agent image: PR_SET_MDWE (kernel W^X) + a seccomp backstop, then the real bash
 guest/agent-selftest.sh  the agent VM's hardening, checked from inside it (make agent-test)
 vm/vm.json.in            Firecracker config template
-docs/                    architecture diagrams (target design; as built: HOWTO §9.5)
-.github/workflows/       CI: fetch, config, build, check, syscalls (no boot, nothing published)
+docs/                    architecture diagrams (target design; as built: HOWTO §9.5), GIT-WORKFLOW.md,
+                         and a review of Firecracker v1.17.0
+.github/workflows/       CI, two jobs: kernel (fetch, config, build, check, syscalls) and checks (the tests,
+                         shellcheck, pyflakes, cppcheck, the guest C); no boot test, nothing published
 bin/                     Firecracker release binaries (gitignored, fetched by deps-check)
-work/                    kernel source + build tree (gitignored)
+work/                    kernel source + build tree, the Rust toolchain, the Qwen VM's inputs (gitignored)
 out/                     bzImage, vmlinux + System.map, .config, images; runs/<id>/ per agent run (gitignored)
 ```
 
@@ -89,6 +112,13 @@ make run       # boots in Firecracker; ctrl-a x does nothing here, use `reboot -
 make agent-rootfs  # read-only image with Claude Code, bash, socat, jail-exec (root-owned, via fakeroot)
 make agent     # Claude Code in the VM; credential stays in a host proxy (HOWTO §9.5); needs the jail (§9.2) or JAIL=0
 make agent-test   # the agent VM's hardening, checked from inside it (no Claude Code, no tokens)
+make rust-fetch   # the pinned Rust toolchain into work/rust/ (about 200 MB), verified
+make rust-rootfs  # the Rust agent image: the agent image plus that toolchain and the host's C toolchain
+make rust      # Claude Code in the Rust agent VM, crates.io through a second proxy (HOWTO §9.7); needs the jail or JAIL=0
+make rust-test    # its self-test (no tokens); RUST_NET_TEST=1 also fetches a crate through the proxy
+make qwen-fetch   # the Qwen VM's four pinned inputs into work/qwen/ (several GB), verified; builds llama-server
+make qwen-rootfs  # the Qwen VM images
+JAIL=0 make qwen  # Qwen Code and a local Qwen model in the VM: no network, no tokens (HOWTO §9.6)
 make sbom      # SPDX + CycloneDX SBOM of the agent image (needs syft; run after agent-rootfs)
 ```
 
@@ -116,6 +146,8 @@ No claim is made that the jails are complete or correct. This is defense in dept
   - Misuse of the credential through allowed calls: budgets bound it, they don't prevent it.
   - Native code the agent generates at runtime: `noexec` and `vm.memfd_noexec=2` stop it running a binary it wrote to a file or a memfd, but not code it JITs into anonymous memory (`mmap`/`mprotect` with `PROT_EXEC` are allowed — Claude Code is itself a JIT — and nothing enforces userspace W^X). This grants nothing new at the host boundary (the agent already runs as its own uid under the same seccomp set), but it does hand native code a freer run at the guest kernel's syscall surface. `make agent-test` asserts this as a known gap; see HOWTO §9.5.
   - Interactive mode's serial console in full: `scripts/console-filter.py` drops the escape sequences that reach past the screen (OSC 52 clipboard, hyperlinks, title reports, DCS/APC strings, window moves, hilite mouse tracking, oversized repeat counts), but cursor, colour and mode sequences pass, so the guest can still draw anything on your screen, a fake host prompt included (headless output has all control characters stripped).
+- The Rust agent VM (`make rust`, HOWTO 9.7) is a separate, weaker profile, chosen per run: its writable mounts are exec, and it has a second channel out, to crates.io through `scripts/crates-proxy.py`. That channel lets the agent pull and run any published crate, and its request paths leak slowly to whoever can read crates.io's download counts. Nothing above about `noexec` or "only vsock to the proxy" describes that profile; HOWTO 9.7 says what it gives up.
+- The Qwen VM's host side (`JAIL=0 make qwen`, HOWTO §9.6): `supermax-agent-jail` does not start this VM, so Firecracker runs as you, under the tightened seccomp filter but with no jailer, chroot, uid of its own or cgroup. The guest itself has less to reach (no vsock, no network device), and `run-qwen.sh` refuses to start without `JAIL=0` so that this is a choice.
 - Not a general-purpose kernel. Every option kept "in case" is a bug you chose to carry.
 
 ## Cadence (the real cost)
@@ -129,6 +161,8 @@ The pinned kernel is a **longterm** series. You now own its patch cadence for th
    can be verified (it ships unsigned) and prints the `VERSION` lines; then `make deps`, `sudo scripts/jail-setup.sh`.
 3. Firecracker releases: bump `VERSION`, `make deps` re-fetches and verifies the sha256, then `sudo scripts/jail-setup.sh` installs the new binaries.
 4. Claude Code: pinned in `VERSION`. A bump means a new syscall trace and a check of the proxy's field allowlist (HOWTO §9.5).
+5. Rust toolchain: `scripts/fetch-rust.sh --pin <version>` prints the `VERSION` lines only under a good signature by the pinned release key; then `make rust-rootfs rust-test`.
+6. Qwen VM inputs (Node.js, Qwen Code, llama.cpp, the model): `scripts/fetch-qwen.sh --pin` prints the hash lines and says what each was checked against. Bump one input per commit, then redo the syscall trace (HOWTO §9.6).
 
 ## References
 

@@ -50,6 +50,39 @@ and a source offer, and, for Claude Code, Anthropic's own terms on redistributio
 glibc is pulled in as the shared libraries of the binaries above (via `ldd` in
 `copy_libs`); exact versions follow the build host's distribution packages.
 
+## Bundled into the Rust agent image
+
+`AGENT_PROFILE=rust scripts/mkrootfs-agent.sh` builds `out/rootfs-rust.ext4` (gitignored): everything in the
+agent image above, plus what `scripts/fetch-rust.sh` downloads into `work/rust/` and the build host's C
+toolchain packages. None of it is redistributed by this repository. If you distribute the built image, each
+license below applies to you.
+
+| Component | Version | Upstream | License |
+|-----------|---------|----------|---------|
+| Rust toolchain (rustc, cargo, std, clippy, rustfmt) | `RUST_VERSION` in `VERSION` | https://www.rust-lang.org/ | MIT OR Apache-2.0, with bundled components under their own licenses (LLVM: Apache-2.0 WITH LLVM-exception; see the tarball's COPYRIGHT) |
+| GCC (driver, cc1, libgcc, start files) | host packages | https://gcc.gnu.org/ | GPL-3.0-or-later; runtime parts with the GCC Runtime Library Exception |
+| GNU Binutils (ld, as, ar, ...) | host packages | https://www.gnu.org/software/binutils/ | GPL-3.0-or-later |
+| glibc headers and development files | host packages | https://www.gnu.org/software/libc/ | LGPL-2.1-or-later |
+| Linux kernel userspace headers | host packages | https://kernel.org/ | GPL-2.0 WITH Linux-syscall-note |
+| GMP, MPFR, MPC, ISL, zlib, zstd (shared libraries of the above) | host packages | their upstreams | LGPL-3.0-or-later / MIT / Zlib / BSD-3-Clause |
+
+## Bundled into the Qwen VM images
+
+`scripts/mkrootfs-qwen.sh` builds `out/rootfs-qwen.ext4` and `out/qwen-model.ext4` (both gitignored) from the
+host's BusyBox, Bash and glibc as above (no socat, no Claude Code) and from what `scripts/fetch-qwen.sh`
+downloads into `work/qwen/`. None of it is redistributed by this repository. If you distribute the built
+images, each license below applies to you, and the model's license to the model drive.
+
+| Component | Version | Upstream | License |
+|-----------|---------|----------|---------|
+| Node.js (the `node` binary only) | `NODE_VERSION` in `VERSION` | https://nodejs.org/ | MIT, with bundled components under their own licenses (V8: BSD-3-Clause; OpenSSL: Apache-2.0; ICU: Unicode; and others, see Node's LICENSE) |
+| Qwen Code | `QWEN_CODE_VERSION` | https://github.com/QwenLM/qwen-code | Apache-2.0; its bundle carries its dependencies under their own licenses |
+| llama.cpp (`llama-server`, built from source) | `LLAMA_CPP_TAG` / `LLAMA_CPP_COMMIT` | https://github.com/ggml-org/llama.cpp | MIT |
+| └ libstdc++, libgomp, libgcc (shared, from the build host) | host packages | https://gcc.gnu.org/ | GPL-3.0-or-later with the GCC Runtime Library Exception |
+| Qwen3 4B, GGUF, 4-bit (`QWEN_MODEL_FILE`) | `QWEN_MODEL_REV` of `QWEN_MODEL_REPO` | https://huggingface.co/Qwen/Qwen3-4B-GGUF | Apache-2.0 |
+
+The licenses in this table are as each upstream states them; they were not audited file by file.
+
 ## Notes
 
 - Using Linux UAPI headers (`linux/landlock.h`, `linux/seccomp.h`, etc.) in

@@ -2,7 +2,7 @@
 # had an outside review. Bump MINOR when a security boundary changes (jail, proxy policy, config fragments, a pin
 # below), PATCH for fixes and docs. Tag the commit v$SUPERMAX_VERSION; `make version` prints it with the pins.
 # SECURITY.md asks reporters for this value and the commit.
-SUPERMAX_VERSION=0.3.0
+SUPERMAX_VERSION=0.4.0
 
 # Pinned versions of what the build fetches. Bump here, then: make deps fetch config build check
 KERNEL_SERIES=6.18
@@ -31,6 +31,40 @@ CLAUDE_CODE_SHA256=b76dfbed1b73751a5485bb8d44ea15325854909ac82010a77143b6210c220
 # <URL>/<version>/manifest.json carrying each platform's sha256. mkrootfs-agent.sh downloads the pinned version
 # from here when neither the host install nor work/claude-code/ has it, and accepts it only if it matches the pin.
 CLAUDE_CODE_URL=https://downloads.claude.ai/claude-code-releases
+# The Qwen VM (scripts/fetch-qwen.sh, mkrootfs-qwen.sh, run-qwen.sh): a local model and its agent, both inside the
+# guest, no proxy and no network. Four inputs, each pinned; scripts/fetch-qwen.sh --pin prints the four hash lines
+# for the versions named here and says what each was checked against. Bump one input per commit, then redo the
+# syscall trace (HOWTO, Qwen VM): jail-exec's allowlist was traced with these versions.
+# Node.js runs Qwen Code. NODE_SIGNING_KEY is the release signer's fingerprint: it signed SHASUMS256.txt.asc for
+# this version and is listed in nodejs/node's README (Antoine du Hamel). A new release may be signed by another
+# listed releaser: check the README before changing it.
+NODE_VERSION=v26.15.0
+NODE_SIGNING_KEY=5BE8A3F6C8A5C01D106C0AD820B1A390B168D356
+NODE_SHA256=8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b7c3fc6
+# Qwen Code, the npm registry's tarball @qwen-code/qwen-code (base64 sha512, npm's integrity value without its prefix).
+QWEN_CODE_VERSION=0.29.10
+QWEN_CODE_SHA512=b7/t4Sc4fyNnCcZLp1gxcSGD2RVpQa9u0uiuw2IVmFCX2uTPzNKccyZEgyZeBOwfKnsOPFjSyNEvZtt4mWhWFQ==
+# llama.cpp serves the model inside the guest; built from source at this commit.
+LLAMA_CPP_URL=https://github.com/ggml-org/llama.cpp
+LLAMA_CPP_TAG=v1.1.1
+LLAMA_CPP_COMMIT=1579b02545274244eb159d204218d8dfab37baf0
+# The model: one GGUF file at one revision of its Hugging Face repository. Qwen3 4B, 4-bit: it makes tool calls
+# through llama.cpp's chat template and is small enough for CPU inference in the guest. Qwen2.5-Coder-7B-Instruct
+# was tried and did not (it wrote the call as text). A larger Qwen3 (8B, 14B) is a change of these four lines and
+# of QWEN_MEM_MB (scripts/run-qwen.sh).
+QWEN_MODEL_REPO=Qwen/Qwen3-4B-GGUF
+QWEN_MODEL_REV=bc640142c66e1fdd12af0bd68f40445458f3869b
+QWEN_MODEL_FILE=Qwen3-4B-Q4_K_M.gguf
+QWEN_MODEL_SHA256=7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5
+# The Rust agent VM (AGENT_PROFILE=rust: make rust-rootfs, make rust): the agent image plus a Rust toolchain,
+# rust-lang.org's standalone tarball for x86_64-unknown-linux-gnu. RUST_SIGNING_KEY is the fingerprint of the
+# Rust release key (rust-key@rust-lang.org), which signs every release tarball; scripts/fetch-rust.sh --pin
+# <version> prints the two lines below only under a good signature by it. Compare the fingerprint with
+# rust-lang.org's "Other installation methods" page before changing it. The C compiler and linker in that image
+# are the build host's own packages, like bash and socat, and are not pinned here.
+RUST_SIGNING_KEY=108F66205EAEB0AAA8DD5E1C85AB96E6FA1BE5FE
+RUST_VERSION=1.100.1
+RUST_SHA256=cf0d1dc00dbccc0bc63ec0bdb3da8bafe3e969cb3fbfa36dc5e6205467a50fea
 # kernel-hardening-checker, pinned: make check runs it, so it's code from the network running as you.
 # Bump deliberately: review the diff, set the new commit, rerun make check.
 KHC_URL=https://github.com/a13xp0p0v/kernel-hardening-checker

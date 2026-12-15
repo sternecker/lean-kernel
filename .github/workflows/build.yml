@@ -63,6 +63,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
           python3 -I tests/api-proxy-test.py
+          python3 -I tests/crates-proxy-test.py
           python3 -I tests/console-filter-test.py
           python3 -I tests/seccomp-test.py
           python3 -I tests/tool-shell-test.py

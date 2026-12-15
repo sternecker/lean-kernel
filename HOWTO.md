@@ -594,6 +594,180 @@ status is otherwise not passed on (a VMM killed by its seccomp filter shows only
 Not yet:
 - No project workspace: the agent gets an empty home (or a kept one), not a copy of your repo.
 
+### 9.7 The Rust agent VM
+
+`AGENT_PROFILE=rust` is the agent VM of 9.5 with a Rust toolchain in the image and a way for cargo to fetch
+crates. It is a second image and a second policy, chosen per run; the default profile does not change.
+
+```sh
+make rust-fetch                          # the pinned toolchain into work/rust/ (about 200 MB), verified
+make rust-rootfs                         # out/rootfs-rust.ext4 (about 1.5 GB)
+sudo scripts/jail-setup.sh               # once: the wrapper learns the profile, adds user supermax-crates
+make rust-test                           # its self-test; RUST_NET_TEST=1 also fetches serde through the proxy
+make rust                                # interactive, as make agent; TASK='...' make rust for headless
+```
+
+What the image adds:
+
+- `/usr/local/rust`: rustc, cargo, the standard library, clippy and rustfmt from rust-lang.org's standalone
+  tarball, pinned in `VERSION` (`RUST_VERSION`, `RUST_SHA256`). `scripts/fetch-rust.sh --pin <version>` prints
+  the two lines only under a good signature by `RUST_SIGNING_KEY`, the Rust release key. The tarball's
+  `install.sh` is never run; the components are unpacked as files.
+- `cc`, `ld`, `as`, `ar`, the C library's headers and start files: rustc links through `cc`, and build scripts
+  compile C. These are the build host's own packages (the ones that own gcc, cc1, binutils and the libc
+  headers; the build prints their names), copied like bash and socat. They are not pinned: the image's C
+  toolchain is as trustworthy as the host that built it. No C++ compiler.
+- `/.cargo/config.toml`: cargo's crates.io source replaced by `sparse+http://127.0.0.1:8081/index/`. Lock
+  files still name crates.io, and cargo checks each crate against the sha256 in its index entry.
+
+What changes in the guest's policy, compared with 9.5:
+
+- **`/home/agent` and `/tmp` are mounted exec.** cargo runs what it builds: build scripts, proc macros, tests,
+  `cargo run`. So the default image's wall "the agent can't run a binary it wrote" does not exist here, and
+  `make rust-test` asserts that it doesn't. Everything else around the agent is as in 9.5: its uid, Landlock,
+  the seccomp allowlist (unchanged: the toolchain needs nothing the list lacks; its `clone3` calls get the
+  same ENOSYS as everyone's and fall back to `clone`, and show up as `syscall=435` lines in the denials), the
+  read-only root, the VM.
+- **Tool shells keep W^X.** `/bin/bash` is still the launcher, so MDWE holds for cargo, rustc, the linker and
+  whatever they build and run from a tool shell; none of them needs a JIT. A proc macro is a shared object
+  rustc maps from the agent's home, which MDWE allows (a file mapping that is executable from the start) and a
+  `noexec` mount would not. `AGENT_EXEC=1` still drops the launcher, as in 9.5.
+- **A second way out of the guest: vsock port 8081.** A second socat bridge (uid 65533, its own jail: bind
+  8081, vsock, MDWE) carries `127.0.0.1:8081` to `scripts/crates-proxy.py` on the host, and the agent's
+  Landlock rules allow TCP connects to 8080 and 8081 and no other port.
+- The VM has 4 GiB and 4 vCPUs (`RUST_MEM_MB`, `RUST_VCPUS`), the agent's cgroup the guest's memory less
+  512 MiB, the home 4 GiB (`SCRATCH_MB`), kept with `KEEP_SCRATCH=1` in `out/scratch-rust.ext4`.
+
+**The crates proxy** (`scripts/crates-proxy.py`, tested by `tests/crates-proxy-test.py`) serves three request
+shapes, GET only, and refuses everything else:
+
+| guest request | answered by |
+|---|---|
+| `/index/config.json` | the proxy itself |
+| `/index/<prefix>/<name>` | `https://index.crates.io/<prefix>/<name>` |
+| `/crates/<name>/<version>/download` | `https://static.crates.io/crates/<name>/<version>/download` |
+
+The name must be a crate name as crates.io allows them and the index prefix the one cargo derives from it; no
+query string, no request body. Only cargo's two cache validators go upstream of the guest's headers; only the
+status (200, 304, 404; anything else becomes 502, redirects included), ETag, Last-Modified and the body come
+back, under a size cap. It holds no credential. Jailed, it runs as user `supermax-crates` (not `supermax-proxy`: the
+process that parses crates.io's replies is not the one that holds the API token), with Landlock required, the
+shared seccomp filter, its own cgroup, and an nftables table (`inet supermax_crates`) that lets that uid reach the
+two hosts' addresses on 443 and nothing else. Unjailed (`JAIL=0`) it runs as you, with no egress rule.
+Budget per session: `CRATES_MAX_REQUESTS` (5000), `CRATES_MAX_MB` (2048), `CRATES_RPM` (1200); log in
+`out/runs/<id>/crates-proxy.log`.
+
+**What this profile gives up. Read before using it on anything you would not paste into a public issue.**
+
+- *Inbound.* Anyone can publish a crate, and cargo runs a dependency's build script and proc macros at build
+  time. So the agent can pull arbitrary third-party code and run it. It runs inside the agent's jail, with
+  what the agent already has: the home, the two ports. A prompt injection that says "add this dependency" is
+  now a way to run the injector's code in the guest, and text in a crate is one more thing the agent reads.
+- *Outbound.* Every request names a crate and a version: a channel the agent chooses. crates.io's operators
+  see all of it in their logs. Anyone else sees only what crates.io publishes, and that includes per-version
+  download counts, so someone who has published crates of their own can read which of their versions were
+  fetched: a slow channel, a few bits a request, bounded by `CRATES_MAX_REQUESTS` and not closed by it.
+  The default profile has no such channel; its only way out is the API.
+- *Native code at will.* With exec mounts the agent runs any binary it writes, so the guest kernel's syscall
+  surface (through the seccomp allowlist) is open to native code of the agent's choosing, not only to what a
+  JIT can be made to emit. The VM is the wall, as before.
+
+Not included: a C++ compiler, other targets' standard libraries, `rustup`, git. Git dependencies and
+alternative registries can't be fetched (the proxy reaches crates.io's two hosts and nothing else), and
+`cargo publish`, `cargo search` and `cargo login` don't work, since it has no route to the crates.io API.
+
+To bump Rust: `scripts/fetch-rust.sh --pin <version>`, paste the two lines into `VERSION` in a commit of
+their own, `make rust-rootfs`, `RUST_NET_TEST=1 make rust-test`, and read the denials it prints: a new
+`type=1326` line that is not `syscall=435` means the new toolchain wants a syscall the allowlist lacks.
+
+### 9.6 Qwen in the VM: a local model, no network
+
+A second agent VM, for running an open-weight model with nothing leaving the machine. Both halves are inside one
+guest:
+
+- **The model server**: llama.cpp's `llama-server` with the pinned Qwen model (`VERSION`: Qwen3 4B, 4-bit, about
+  2.5 GB), listening on the guest's `127.0.0.1:8080`. It runs as `nobody` under `jail-exec`: it may bind TCP 8080
+  and nothing else, write nowhere, and (`--mdwe`) not make memory executable.
+- **The agent**: Qwen Code on Node.js, as the agent uid under `jail-exec`, exactly as Claude Code is in 9.5: `/home/agent`
+  and `/tmp` writable and `noexec`, TCP connect to port 8080 only, the same seccomp allowlist, `/bin/bash` the
+  W^X tool shell.
+
+```sh
+make qwen-rootfs                 # fetch + verify the four inputs (several GB), build llama-server, build the images
+JAIL=0 make qwen                 # interactive: a shell in the VM; run `qwen`
+JAIL=0 TASK='...' make qwen      # headless; output here and in out/runs/<id>/agent.log
+```
+
+**What is different from 9.5.** There is no vsock, no network device, no host proxy and no credential: the VM's
+only connections to the host are the serial console (through `console-filter.py`, or stripped of control characters
+in headless mode) and four drives (root and model read-only, the home, the task). So the things 9.5's proxy is
+there for (keeping the token out of the guest, refusing requests that make a server fetch something, budgets) have
+nothing to act on here. What an agent taken over by a prompt injection can do is bounded by the guest: use its CPUs
+until `TIMEOUT`, fill its own home drive, and print to the console.
+
+**`JAIL=0` is required.** `supermax-agent-jail` starts a proxy with every VM and this VM has none, so the wrapper does
+not run it yet. Firecracker therefore runs as you, under the tightened seccomp filter but without the jailer's
+chroot, its own uid, network namespace or cgroup. A guest that broke out of KVM and past that filter would be you
+on the host. `run-qwen.sh` refuses to start without `JAIL=0`, so this is a choice and not a default.
+
+**The inputs** (`scripts/fetch-qwen.sh`; `--pin` prints the hash lines for the versions named in `VERSION`):
+
+| Input | Checked against at pin time | Pin |
+|---|---|---|
+| Node.js, `linux-x64` tarball | `SHASUMS256.txt.asc` under a good signature by `NODE_SIGNING_KEY` (a keyring of its own in `work/qwen/gnupg`) | `NODE_SHA256` |
+| Qwen Code, npm tarball | the registry's `integrity` value (same origin) | `QWEN_CODE_SHA512` |
+| llama.cpp, built from source | the tag's commit as GitHub lists it; git checks every object against the commit id | `LLAMA_CPP_COMMIT` |
+| the model, one GGUF file | the sha256 Hugging Face lists for that file at `QWEN_MODEL_REV` (same origin) | `QWEN_MODEL_SHA256` |
+
+Only Node's list is signed. For the other three the pin is the anchor, as for Firecracker: what was fetched on
+the day of the pin is what every later build must reproduce. Qwen Code's tarball is one bundle with no
+dependencies, so `npm` never runs and nothing is installed from the network; only the `node` binary is taken from
+Node's tarball. llama.cpp is built for a fixed instruction set (AVX2, FMA, F16C, BMI2), without libcurl and without
+OpenSSL.
+
+**The model.** Qwen3 4B makes tool calls through llama.cpp's chat template (`--jinja`). Qwen2.5-Coder-7B-Instruct
+was tried first and did not: it wrote the call out as text, so the agent never ran anything. A larger Qwen3 is a
+change of the four `QWEN_MODEL_*` lines and of `QWEN_MEM_MB`; it will be slower in proportion.
+
+**Speed.** The model answers from the VM's CPUs (Firecracker has no GPU to pass through). It is slow, and the reason is
+the length of Qwen Code's prompt, not the VM. Measured on the development host (i9-8950HK, 6 vCPUs, 5 model threads,
+the CPU at its thermal limit throughout):
+
+- A short prompt in the guest: 48 tokens/s reading, 11.8 tokens/s writing, the same as on the host and the same
+  with or without `jail-exec` around the server.
+- Inside a Qwen Code session, where every request carries its instructions and tool descriptions (well over ten
+  thousand tokens): 14 to 16 tokens/s reading and 1.7 to 2.0 tokens/s writing. The host alone shows the same fall
+  with length (43 tokens/s over the first 2,000 tokens of a prompt, about 12 by the fourteen-thousandth).
+- So a task of a few steps ("write a script, run it, edit it, run it again, grep for a word") took 17 minutes, and a
+  one-step task 16 to 19. The first request of a session times out in the client after about five minutes while the
+  server is still reading the prompt; Qwen Code retries, the server has kept what it read, and the session goes on.
+  It prints one `Retrying provider attempt ... ETIMEDOUT` line when that happens.
+
+After a headless run `run-qwen.sh` prints the server's own timing lines, per request.
+
+**Sizing knobs** (`scripts/run-qwen.sh`): `QWEN_VCPUS` (default: half the host's CPUs, at most 8), `QWEN_MEM_MB`
+(8192), `QWEN_CTX` (32768 tokens), `TIMEOUT` (3600 s, headless), `QWEN_APPROVAL` (`yolo`: every tool call runs,
+which is what the VM is for). The model server gets one thread fewer than the vCPUs: its threads work in step, and
+with a thread on every vCPU the agent's own process stalled them (0.7 tokens/s instead of 11 in a test).
+
+**Syscalls.** `jail-exec`'s allowlist was traced for Claude Code, not for Node or llama.cpp. One traced session
+(2026-12-12: the multi-step task above, Qwen Code 0.29.10 on Node v26.15.0, llama.cpp v1.1.1) needed no change to it:
+the agent made 97 distinct syscalls and the server 58, all allowed or handled by the `clone`/`clone3`/`socket`
+rules, except `io_uring_setup` (Node probes for io_uring nine times; refused, and this kernel has no io_uring in
+any case) and `clone3` (refused by design, once per program). Expect those two under "refused by jail-exec" after
+every run. One task is not every code path: a refusal of another syscall number means the trace needs redoing.
+To redo the trace: `STRACE=1 make qwen-rootfs && JAIL=0 QWEN_STRACE=1 TASK='...' make qwen`, then
+`make qwen-rootfs` again without strace.
+
+Not yet:
+- No jailed mode (above).
+- No self-test target: `make agent-test` checks the walls of the 9.5 image, and the Qwen image uses the same
+  `jail-exec`, tool shell and mount options, but nothing checks them from inside this image.
+- Qwen Code's own settings are not locked down the way 9.5 locks Claude Code's managed settings: the system
+  settings file turns off telemetry, usage statistics and update checks, which could only fail anyway, and the
+  agent can write its own `~/.qwen/settings.json`. Nothing kernel-enforced depends on it.
+- Qwen Code reports that ripgrep is missing and falls back to its built-in search.
+
 ## Troubleshooting
 
 - `make config` fails before verification with a `flex: not found` or `bison` error: step 1.
